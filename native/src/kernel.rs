@@ -26,13 +26,21 @@ use uuid::Uuid;
 use wire::command_wakeup;
 use worker::{CommandMessage, prepare_kernel, runtime_error, worker_main};
 
-type Wake = Arc<dyn Fn() + Send + Sync>;
+type Wake = Arc<dyn Fn(bool) + Send + Sync>;
 
 static WAKE: OnceLock<Wake> = OnceLock::new();
 
 /// Registers the callback that kernel workers run whenever they queue an event.
-pub fn set_wake(wake: impl Fn() + Send + Sync + 'static) {
+/// The flag is false for output that the engine may batch with later output.
+pub fn set_wake(wake: impl Fn(bool) + Send + Sync + 'static) {
     let _ = WAKE.set(Arc::new(wake));
+}
+
+fn batchable(event: &Value) -> bool {
+    matches!(
+        event["header"]["msg_type"].as_str(),
+        Some("stream" | "display_data" | "update_display_data" | "execute_result" | "clear_output")
+    )
 }
 
 /// Queues kernel events and wakes the engine, including when the worker stops.
@@ -43,14 +51,15 @@ pub(crate) struct EventSender {
 
 impl EventSender {
     pub(crate) fn send(&self, event: Value) -> Result<(), SendError<Value>> {
+        let urgent = !batchable(&event);
         let result = self.events.as_ref().unwrap().send(event);
-        self.wake();
+        self.wake(urgent);
         result
     }
 
-    fn wake(&self) {
+    fn wake(&self, urgent: bool) {
         if let Some(wake) = &self.wake {
-            wake();
+            wake(urgent);
         }
     }
 }
@@ -58,7 +67,7 @@ impl EventSender {
 impl Drop for EventSender {
     fn drop(&mut self) {
         drop(self.events.take());
-        self.wake();
+        self.wake(true);
     }
 }
 

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 enum Input {
     Line(String),
-    Wake,
+    Wake { urgent: bool },
     Closed,
 }
 
@@ -39,13 +39,16 @@ fn run() -> Result<()> {
     let mut backend = engine::Engine::new(python, &converter)?;
     let (send, receive) = mpsc::channel();
     let pending = Arc::new(AtomicBool::new(false));
+    let pending_urgent = Arc::new(AtomicBool::new(false));
     {
         let send = send.clone();
         let pending = pending.clone();
+        let pending_urgent = pending_urgent.clone();
         // One queued wake covers every event a worker adds before the next poll.
-        kernel::set_wake(move || {
-            if !pending.swap(true, Ordering::SeqCst) {
-                let _ = send.send(Input::Wake);
+        kernel::set_wake(move |urgent| {
+            let flag = if urgent { &pending_urgent } else { &pending };
+            if !flag.swap(true, Ordering::SeqCst) {
+                let _ = send.send(Input::Wake { urgent });
             }
         });
     }
@@ -60,8 +63,9 @@ fn run() -> Result<()> {
         }
         let _ = send.send(Input::Closed);
     });
-    // Running cells poll on a fixed tick, which batches their output. Otherwise
-    // the loop sleeps until a request arrives or a kernel queues an event.
+    // Running cells poll on a fixed tick, which batches their output. Replies,
+    // status changes and input requests are read at once. Otherwise the loop
+    // sleeps until a request arrives or a kernel queues an event.
     const TICK: Duration = Duration::from_millis(10);
     let mut last_poll = Instant::now();
     loop {
@@ -76,6 +80,7 @@ fn run() -> Result<()> {
             receive.recv().ok()
         };
         pending.store(false, Ordering::SeqCst);
+        pending_urgent.store(false, Ordering::SeqCst);
         match input {
             Some(Input::Line(line)) => {
                 let request: Value = match serde_json::from_str(&line) {
@@ -117,8 +122,8 @@ fn run() -> Result<()> {
                 }
             }
             Some(Input::Closed) => break,
-            Some(Input::Wake) if busy && last_poll.elapsed() < TICK => continue,
-            Some(Input::Wake) | None => {}
+            Some(Input::Wake { urgent: false }) if busy && last_poll.elapsed() < TICK => continue,
+            Some(Input::Wake { .. }) | None => {}
         }
         last_poll = Instant::now();
         if let Err(error) = backend.poll() {
