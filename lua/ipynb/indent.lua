@@ -51,45 +51,74 @@ local function contains(ranges, row)
   return false
 end
 
-local cell_ranges = {}
+-- Python string state per buffer: `stack` holds the open strings at the start of `row`.
+local scans = {}
 
--- Reports whether the text after `lines` starts inside a Python string literal.
-local function opens_string(lines)
-  local quote
-  for _, line in ipairs(lines) do
-    local index, length = 1, #line
-    while index <= length do
-      local char = line:sub(index, index)
-      if quote then
-        if char == "\\" then
-          index = index + 2
-        elseif line:sub(index, index + #quote - 1) == quote then
-          index, quote = index + #quote, nil
-        else
-          index = index + 1
-        end
-      elseif char == "#" then
-        break
-      elseif char == '"' or char == "'" then
-        quote = line:sub(index, index + 2) == char:rep(3) and char:rep(3) or char
-        index = index + #quote
+local function string_prefix(before)
+  local prefix = before:match("[%w_]*$"):lower()
+  return #prefix <= 2 and prefix:match("^[rbfu]*$") ~= nil and prefix:find("f", 1, true) ~= nil
+end
+
+-- Each frame is an open string; `depth` counts braces of an f-string replacement field.
+local function scan_line(line, stack)
+  local index, length = 1, #line
+  while index <= length do
+    local top = stack[#stack]
+    local char = line:sub(index, index)
+    if top and top.depth == 0 then
+      if char == "\\" then
+        index = index + 2
+      elseif top.f and char == "{" then
+        if line:sub(index + 1, index + 1) == "{" then index = index + 2 else top.depth, index = 1, index + 1 end
+      elseif line:sub(index, index + #top.quote - 1) == top.quote then
+        stack[#stack], index = nil, index + #top.quote
       else
         index = index + 1
       end
+    elseif char == "#" then
+      break
+    elseif char == '"' or char == "'" then
+      local quote = line:sub(index, index + 2) == char:rep(3) and char:rep(3) or char
+      stack[#stack + 1] = { quote = quote, f = string_prefix(line:sub(1, index - 1)), depth = 0 }
+      index = index + #quote
+    else
+      if top and char == "{" then top.depth = top.depth + 1 elseif top and char == "}" then top.depth = top.depth - 1 end
+      index = index + 1
     end
-    if quote and #quote == 1 and #line:match("\\*$") % 2 == 0 then quote = nil end
   end
-  return quote ~= nil
+  if #line:match("\\*$") % 2 == 0 then
+    while stack[#stack] and #stack[#stack].quote == 1 and stack[#stack].depth == 0 do stack[#stack] = nil end
+  end
 end
 
 -- Vim's Python indent finds strings through syntax items, which Markdown cells lack.
 function M.expr()
   local buf, row = vim.api.nvim_get_current_buf(), vim.v.lnum - 1
-  local first
-  for _, range in ipairs(cell_ranges[buf] or {}) do
-    if range[1] <= row and (not first or range[1] > first) then first = range[1] end
+  local scan = scans[buf]
+  if scan and scan.row <= row then
+    for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, scan.row, row, false)) do
+      if line:match("^```") then scan = nil; break end
+      scan_line(line, scan.stack)
+    end
+  else
+    scan = nil
   end
-  if first and first < row and opens_string(vim.api.nvim_buf_get_lines(buf, first, row, false)) then return -1 end
+  if not scan then
+    local first
+    for _, range in ipairs(python_ranges(buf)) do
+      if range[1] <= row and row <= range[2] then first = range[1] end
+    end
+    if first then
+      scan = { stack = {} }
+      for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, first, row, false)) do scan_line(line, scan.stack) end
+    end
+  end
+  scans[buf] = scan
+  if scan then
+    scan.row = row
+    local top = scan.stack[#scan.stack]
+    if top and top.depth == 0 then return -1 end
+  end
   return vim.fn.eval(vim.b[buf].ipynb_python_indentexpr or "-1")
 end
 
@@ -109,7 +138,6 @@ function M.attach(buf)
     local tick = vim.api.nvim_buf_get_changedtick(buf)
     local edit = vim.b[buf].ipynb_code_edit
     if not edit or edit.tick ~= tick or current_tick < edit.from_tick then ranges = python_ranges(buf) end
-    cell_ranges[buf] = ranges
     current_tick = tick
   end
 
@@ -164,11 +192,16 @@ function M.attach(buf)
   })
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group, buffer = buf, once = true, callback = function()
-      cell_ranges[buf] = nil
+      scans[buf] = nil
       pcall(vim.api.nvim_del_augroup_by_id, group)
     end,
   })
 
+  vim.api.nvim_buf_attach(buf, false, {
+    on_lines = function(_, changed, _, first)
+      if scans[changed] and first < scans[changed].row then scans[changed] = nil end
+    end,
+  })
   vim.b[buf].ipynb_python_indent_attached = true
   refresh()
   update()
