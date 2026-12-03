@@ -13,12 +13,23 @@ fn editor_install_checks_prerequisites_runtime_and_new_parsers() {
     let script = fixture.path().join("check.lua");
     fs::write(&script, r#"
 local ok, err = xpcall(function()
-  vim.opt.rtp:prepend(vim.env.IPYNB_INSTALL_ROOT)
+  local root = vim.fn.stdpath('data') .. '/plugin'
+  vim.fn.mkdir(root .. '/lua/ipynb', 'p')
+  for _, name in ipairs({'init.lua', 'install.lua'}) do
+    assert(vim.uv.fs_copyfile(vim.env.IPYNB_INSTALL_ROOT .. '/lua/ipynb/' .. name, root .. '/lua/ipynb/' .. name))
+  end
+  vim.opt.rtp:prepend(root)
   local ipynb = require('ipynb')
   local commands, ready, parser_failure = {}, true, false
   vim.notify = function() end
   vim.system = function(command)
     commands[#commands + 1] = vim.deepcopy(command)
+    if command[1] == 'cargo' then
+      local build = command[#command]
+      assert(command[#command - 1] == '--target-dir')
+      vim.fn.mkdir(build .. '/release', 'p')
+      vim.fn.writefile({'engine'}, build .. '/release/ipynb-engine')
+    end
     return { wait = function() return { code = ready and 0 or 1, stdout = 'missing tool', stderr = '' } end }
   end
   local site = vim.fn.stdpath('data') .. '/site'
@@ -40,6 +51,8 @@ local ok, err = xpcall(function()
   ipynb.install()
   assert(commands[1][3] == '--check' and commands[2][1] == 'uv' and commands[2][5] == '>=3.11')
   assert(commands[3][1] == 'cargo' and #commands == 3)
+  assert(vim.fn.readfile(root .. '/native/target/release/ipynb-engine')[1] == 'engine')
+  assert(vim.uv.fs_stat(commands[3][#commands[3]]) == nil)
 
   local executable = vim.fn.executable
   local helper = vim.fn.stdpath('data') .. '/ipynb.nvim/venv/bin/python'
