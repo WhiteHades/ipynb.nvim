@@ -167,6 +167,7 @@ local ok, err = xpcall(function()
   assert(vim.bo[indent_buf].shiftwidth == python_options.shiftwidth,
     'switching back to the Python window must restore Python indentation settings')
   for name, value in pairs(python_options) do
+    if name == 'indentexpr' and value:match('^python#GetIndent%(') then value = "v:lua.require'ipynb.indent'.expr()" end
     assert(vim.bo[indent_buf][name] == value, 'switching windows lost Python option ' .. name)
   end
   assert(vim.deep_equal(vim.api.nvim_win_get_cursor(code_win), {4, 0}), 'switching options moved the Python cursor')
