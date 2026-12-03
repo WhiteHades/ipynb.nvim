@@ -2,7 +2,7 @@
 
 use std::io::ErrorKind;
 use std::net::TcpStream;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -14,6 +14,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket, connect};
 use uuid::Uuid;
 
+use super::EventSender;
 use super::session::SessionState;
 use super::wire::request_header;
 use super::worker::{CommandMessage, PreparedKernel, emit_error, emit_stopped, ready_message};
@@ -229,7 +230,7 @@ impl ExternalWorker {
 pub(super) fn run_external_worker(
     prepared: ExternalPrepared,
     commands: Receiver<CommandMessage>,
-    events: Sender<Value>,
+    events: EventSender,
 ) {
     let mut worker = ExternalWorker {
         config: prepared.config,
@@ -316,7 +317,7 @@ fn handle_external_command(
     command: CommandMessage,
     worker: &mut ExternalWorker,
     session: &mut SessionState,
-    events: &Sender<Value>,
+    events: &EventSender,
 ) -> bool {
     match command {
         CommandMessage::Execute { msg_id, code } => {
@@ -365,7 +366,7 @@ fn handle_external_command(
 fn handle_external_message(
     text: &str,
     session: &mut SessionState,
-    events: &Sender<Value>,
+    events: &EventSender,
     now: Instant,
 ) -> bool {
     let mut message: Value = match serde_json::from_str(text) {
@@ -400,7 +401,7 @@ fn handle_external_message(
 fn finish_external_readiness(
     worker: &mut ExternalWorker,
     session: &mut SessionState,
-    events: &Sender<Value>,
+    events: &EventSender,
 ) -> bool {
     if !session.maybe_ready(Instant::now()) {
         return true;

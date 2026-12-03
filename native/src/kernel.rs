@@ -14,9 +14,9 @@ mod worker;
 mod tests;
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SendError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, anyhow};
@@ -25,6 +25,42 @@ use uuid::Uuid;
 
 use wire::command_wakeup;
 use worker::{CommandMessage, prepare_kernel, runtime_error, worker_main};
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+static WAKE: OnceLock<Wake> = OnceLock::new();
+
+/// Registers the callback that kernel workers run whenever they queue an event.
+pub fn set_wake(wake: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKE.set(Arc::new(wake));
+}
+
+/// Queues kernel events and wakes the engine, including when the worker stops.
+#[derive(Clone)]
+pub(crate) struct EventSender {
+    events: Sender<Value>,
+    wake: Option<Wake>,
+}
+
+impl EventSender {
+    pub(crate) fn send(&self, event: Value) -> Result<(), SendError<Value>> {
+        let result = self.events.send(event);
+        self.wake();
+        result
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+
+impl Drop for EventSender {
+    fn drop(&mut self) {
+        self.wake();
+    }
+}
 
 /// A running Jupyter kernel.
 pub struct Kernel {
@@ -61,6 +97,10 @@ impl Kernel {
         let language = prepared.language();
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let event_tx = EventSender {
+            events: event_tx,
+            wake: WAKE.get().cloned(),
+        };
         let worker = thread::Builder::new()
             .name("ipynb-jupyter-kernel".to_string())
             .spawn(move || worker_main(prepared, command_rx, event_tx, context, wake_receiver))

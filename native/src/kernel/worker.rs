@@ -3,12 +3,13 @@
 use std::fs;
 use std::path::Path;
 use std::process::Child;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 
+use super::EventSender;
 use super::local::{
     ConnectionInfo, LocalConfig, LocalPrepared, launch_local, prepare_local, read_connection_file,
 };
@@ -174,7 +175,7 @@ impl ZmqWorker {
 pub(super) fn worker_main(
     prepared: PreparedKernel,
     commands: Receiver<CommandMessage>,
-    events: Sender<Value>,
+    events: EventSender,
     context: Option<zmq::Context>,
     wake: Option<zmq::Socket>,
 ) {
@@ -196,11 +197,7 @@ pub(super) fn worker_main(
     }
 }
 
-fn run_zmq_worker(
-    mut worker: ZmqWorker,
-    commands: Receiver<CommandMessage>,
-    events: Sender<Value>,
-) {
+fn run_zmq_worker(mut worker: ZmqWorker, commands: Receiver<CommandMessage>, events: EventSender) {
     let mut session = SessionState::new();
     match worker.transport.send_kernel_info(&session.session_id) {
         Ok(_) => session.probe_sent(Instant::now()),
@@ -292,7 +289,7 @@ fn handle_zmq_command(
     command: CommandMessage,
     worker: &mut ZmqWorker,
     session: &mut SessionState,
-    events: &Sender<Value>,
+    events: &EventSender,
 ) -> bool {
     match command {
         CommandMessage::Execute { msg_id, code } => {
@@ -336,7 +333,7 @@ fn handle_zmq_command(
 fn finish_zmq_readiness(
     worker: &mut ZmqWorker,
     session: &mut SessionState,
-    events: &Sender<Value>,
+    events: &EventSender,
 ) -> bool {
     if !session.maybe_ready(Instant::now()) {
         return true;
@@ -364,11 +361,11 @@ pub(super) fn ready_message() -> Value {
     })
 }
 
-pub(super) fn emit_error(events: &Sender<Value>, channel: &str, error: impl std::fmt::Display) {
+pub(super) fn emit_error(events: &EventSender, channel: &str, error: impl std::fmt::Display) {
     let _ = events.send(runtime_error("transport_error", channel, error));
 }
 
-pub(super) fn emit_stopped(events: &Sender<Value>, channel: &str, error: impl std::fmt::Display) {
+pub(super) fn emit_stopped(events: &EventSender, channel: &str, error: impl std::fmt::Display) {
     let _ = events.send(runtime_error("kernel_stopped", channel, error));
 }
 
