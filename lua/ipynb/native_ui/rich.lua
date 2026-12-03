@@ -307,7 +307,10 @@ return function(state)
     return result, #result
   end
 
-  local function text_lines(segment)
+  local function text_lines(segment, cell)
+    if segment.first and type(cell.data.lines) == "table" then
+      return vim.list_slice(cell.data.lines, segment.first + 1, segment.first + segment.count)
+    end
     local value = segment.lines or segment.text or {}
     if type(value) == "table" then
       local result = {}
@@ -389,7 +392,7 @@ return function(state)
           end
         end
       else
-        local lines = text_lines(segment)
+        local lines = text_lines(segment, cell)
         local joined = replay_controls(table.concat(lines, "\n"))
         if state.options.limit_output_chars and state.options.limit_output_chars > 0 then
           if #joined > remaining then
@@ -473,7 +476,7 @@ return function(state)
     if type(lines) ~= "table" then
       lines = {}
       for _, segment in ipairs(segments(cell)) do
-        if segment.kind ~= "image" then vim.list_extend(lines, text_lines(segment)) end
+        if segment.kind ~= "image" then vim.list_extend(lines, text_lines(segment, cell)) end
       end
     end
     if #lines == 0 then return false end

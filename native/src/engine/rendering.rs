@@ -39,8 +39,8 @@ impl Engine {
                     "[DEBUG] Received mimetypes: {:?}",
                     data.as_object().unwrap().keys().collect::<Vec<_>>()
                 );
-                lines.push(debug.clone());
-                segments.push(json!({"kind":"text","lines":[debug]}));
+                segments.push(json!({"kind":"text","first":lines.len(),"count":1}));
+                lines.push(debug);
             }
             let mut image = None;
             if has_images {
@@ -136,8 +136,9 @@ impl Engine {
                 .split('\n')
                 .map(str::to_owned)
                 .collect();
-            lines.extend(body_lines.clone());
-            segments.push(json!({"kind":"text","lines":body_lines}));
+            // Text segments point into `lines` instead of repeating the text.
+            segments.push(json!({"kind":"text","first":lines.len(),"count":body_lines.len()}));
+            lines.extend(body_lines);
         }
         Ok(
             json!({"id":cell.id,"buf":cell.buf,"kernel":cell.kernel,"begin":cell.begin,"end":cell.end,
