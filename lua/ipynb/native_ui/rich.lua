@@ -261,44 +261,61 @@ return function(state)
     return vim.fn.strcharpart(text, 0, best), vim.fn.strcharpart(text, best)
   end
 
-  local char_widths = {}
+  local function wrap_simple(line, width, result, widths)
+    local saved = #result
+    local first, index, col, count = 1, 1, 0, 0
+    while index <= #line do
+      local byte = line:byte(index)
+      local last = index
+      if byte >= 194 and byte <= 244 then
+        local size = byte < 224 and 2 or byte < 240 and 3 or 4
+        while last < #line do
+          local next_byte = line:byte(last + 1)
+          if next_byte < 128 or next_byte > 191 then break end
+          last = last + 1
+        end
+        if last - index + 1 ~= size then break end
+      elseif byte < 32 or byte > 126 then
+        break
+      end
+      local char = line:sub(index, last)
+      local cells = widths[char]
+      if not cells then
+        cells = vim.fn.strdisplaywidth(char)
+        widths[char] = cells
+      end
+      if index > first and col + cells > width then
+        result[#result + 1] = line:sub(first, index - 1)
+        first, col = index, 0
+      end
+      col, index, count = col + cells, last + 1, count + 1
+    end
+    if index <= #line or vim.fn.strchars(line, true) ~= count then
+      for i = #result, saved + 1, -1 do result[i] = nil end
+      return false
+    end
+    result[#result + 1] = line:sub(first)
+    return true
+  end
 
-  -- One pass per line; each row holds at least one character.
-  local function wrap_line(line, width, result)
+  local function wrap_line(line, width, result, widths)
     if not line:find("[^\32-\126]") then
       if line == "" then result[#result + 1] = "" end
       for first = 1, #line, width do result[#result + 1] = line:sub(first, first + width - 1) end
       return
     end
-    local tabstop = vim.bo.tabstop
-    local first, col, index, length = 1, 0, 1, #line
-    while index <= length do
-      local last, byte = index, line:byte(index)
-      if byte >= 194 and byte <= 244 then
-        while last < length do
-          local next_byte = line:byte(last + 1)
-          if next_byte < 128 or next_byte > 191 then break end
-          last = last + 1
-        end
-      end
-      local char = line:sub(index, last)
-      local char_width
-      if char == "\t" then
-        char_width = tabstop - col % tabstop
-      else
-        char_width = char_widths[char]
-        if not char_width then
-          -- A combining mark measured after a base character adds no width.
-          char_width = vim.fn.strdisplaywidth("a" .. char) - 1
-          char_widths[char] = char_width
-        end
-      end
-      if col > 0 and col + char_width > width then
+    -- The cached byte scan is safe when Neovim finds no multi-character graphemes.
+    if #line >= 256 and wrap_simple(line, width, result, widths) then return end
+
+    -- Prefix widths preserve tab stops and Neovim's handling of malformed bytes.
+    local first, index = 1, 1
+    for _, cluster in ipairs(vim.fn.split(line, "\\zs")) do
+      local last = index + #cluster - 1
+      if index > first and vim.fn.strdisplaywidth(line:sub(first, last)) > width then
         result[#result + 1] = line:sub(first, index - 1)
-        first, col = index, 0
-        if char == "\t" then char_width = tabstop end
+        first = index
       end
-      col, index = col + char_width, last + 1
+      index = last + 1
     end
     result[#result + 1] = line:sub(first)
   end
@@ -306,7 +323,9 @@ return function(state)
   local function wrap_lines(lines, width)
     if not state.options.wrap_output or width < 1 then return lines end
     local result = {}
-    for _, value in ipairs(lines) do wrap_line(tostring(value), width, result) end
+    -- Width settings, including setcellwidths(), can change between renders.
+    local widths = {}
+    for _, value in ipairs(lines) do wrap_line(tostring(value), width, result, widths) end
     return result
   end
 
