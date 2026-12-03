@@ -230,7 +230,8 @@ local function set_notebook_keymaps(bufnr)
     for _, cell in ipairs(spans) do
       local first, last = cell.begin[1] - 1, cell["end"][1] + 1
       if scope == "all" or (scope == "above" and first <= row) or (first <= row and row <= last) then
-        vim.fn.IpynbEvaluateRange(cell.begin[1] + 1, cell["end"][1] + 1)
+        local begin, finish = cell.begin, cell["end"]
+        vim.fn.IpynbEvaluateRange(begin[1] + 1, finish[1] + 1, begin[2] + 1, finish[2] + 1)
         found = true
       end
     end
