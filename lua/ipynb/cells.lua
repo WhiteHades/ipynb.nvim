@@ -135,9 +135,9 @@ end
 function M.advance()
   local current = M.current()
   if not current then return end
-  for _, cell in ipairs(cells()) do
-    if cell.first >= current.last then
-      vim.api.nvim_win_set_cursor(0, { cell.first + 2, 0 })
+  for _, cell in ipairs(M.executable(vim.api.nvim_get_current_buf())) do
+    if cell.begin[1] - 1 >= current.last then
+      vim.api.nvim_win_set_cursor(0, { cell.begin[1] + 1, 0 })
       return
     end
   end
