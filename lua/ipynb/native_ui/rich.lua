@@ -261,22 +261,52 @@ return function(state)
     return vim.fn.strcharpart(text, 0, best), vim.fn.strcharpart(text, best)
   end
 
+  local char_widths = {}
+
+  -- One pass per line; each row holds at least one character.
+  local function wrap_line(line, width, result)
+    if not line:find("[^\32-\126]") then
+      if line == "" then result[#result + 1] = "" end
+      for first = 1, #line, width do result[#result + 1] = line:sub(first, first + width - 1) end
+      return
+    end
+    local tabstop = vim.bo.tabstop
+    local first, col, index, length = 1, 0, 1, #line
+    while index <= length do
+      local last, byte = index, line:byte(index)
+      if byte >= 194 and byte <= 244 then
+        while last < length do
+          local next_byte = line:byte(last + 1)
+          if next_byte < 128 or next_byte > 191 then break end
+          last = last + 1
+        end
+      end
+      local char = line:sub(index, last)
+      local char_width
+      if char == "\t" then
+        char_width = tabstop - col % tabstop
+      else
+        char_width = char_widths[char]
+        if not char_width then
+          -- A combining mark measured after a base character adds no width.
+          char_width = vim.fn.strdisplaywidth("a" .. char) - 1
+          char_widths[char] = char_width
+        end
+      end
+      if col > 0 and col + char_width > width then
+        result[#result + 1] = line:sub(first, index - 1)
+        first, col = index, 0
+        if char == "\t" then char_width = tabstop end
+      end
+      col, index = col + char_width, last + 1
+    end
+    result[#result + 1] = line:sub(first)
+  end
+
   local function wrap_lines(lines, width)
     if not state.options.wrap_output or width < 1 then return lines end
     local result = {}
-    for _, value in ipairs(lines) do
-      local line = tostring(value)
-      if line == "" then
-        result[#result + 1] = ""
-      else
-        while vim.fn.strdisplaywidth(line) > width do
-          local part
-          part, line = take_display_width(line, width)
-          result[#result + 1] = part
-        end
-        result[#result + 1] = line
-      end
-    end
+    for _, value in ipairs(lines) do wrap_line(tostring(value), width, result) end
     return result
   end
 
