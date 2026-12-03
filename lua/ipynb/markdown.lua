@@ -119,10 +119,15 @@ end
 local highlight_group = vim.api.nvim_create_augroup("ipynb-markdown-highlights", { clear = true })
 vim.api.nvim_create_autocmd("ColorScheme", { group = highlight_group, callback = setup_highlights })
 
-local function setup_syntax(bufnr, reveal_fences, force)
-  local integration = require("ipynb.markdown_integration").active()
-  local syntax_state = (reveal_fences and "reveal" or "conceal") .. (integration and ":integration" or ":native")
-  if not force and vim.b[bufnr].ipynb_markdown_syntax_state == syntax_state then return end
+local function setup_syntax(bufnr, reveal_fences, force, integration)
+  local renderer = integration and ":integration" or ":native"
+  local syntax_state = (reveal_fences and "reveal" or "conceal") .. renderer
+  local previous = vim.b[bufnr].ipynb_markdown_syntax_state
+  if not force and previous == syntax_state then return end
+  if not force and previous and vim.endswith(previous, renderer) then
+    vim.b[bufnr].ipynb_markdown_syntax_state = syntax_state
+    return
+  end
   vim.api.nvim_buf_call(bufnr, function()
     for _, group in ipairs(syntax_groups) do
       if vim.fn.hlexists(group) == 1 then vim.cmd("silent! syntax clear " .. group) end
@@ -263,75 +268,116 @@ local function active_code_cell(bufnr)
   if parsed then return fallback end
 end
 
-local function render(bufnr, force_syntax)
-  if not vim.api.nvim_buf_is_valid(bufnr) then
-    return
-  end
+local views = {}
 
-  local changedtick = vim.api.nvim_buf_get_changedtick(bufnr)
-  local width = text_width(bufnr)
-  local active_cell = active_code_cell(bufnr)
-  local editing = vim.api.nvim_get_current_buf() == bufnr and vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
-  local reveal_fences = editing
-  setup_syntax(bufnr, reveal_fences, force_syntax)
-  local active_cell_key = active_cell and (active_cell.first .. ":" .. active_cell.last) or ""
-  local cursor_row = editing and vim.api.nvim_win_get_cursor(0)[1] - 1 or nil
-  if editing and not active_cell and (vim.api.nvim_buf_get_lines(bufnr, cursor_row, cursor_row + 1, false)[1] or ""):match("^%s*`+") then
-    active_cell_key = "fence:" .. cursor_row
-  end
-  if vim.b[bufnr].ipynb_markdown_render_tick == changedtick and vim.b[bufnr].ipynb_markdown_width == width
-    and vim.b[bufnr].ipynb_markdown_reveal_fences == reveal_fences
-    and vim.b[bufnr].ipynb_markdown_active_cell == active_cell_key then
-    return
-  end
-  if vim.b[bufnr].ipynb_markdown_render_tick ~= changedtick and not vim.api.nvim_get_mode().mode:match("^[iR]") then
-    pcall(require("ipynb.cells").executable, bufnr)
-  end
+local function same_range(a, b)
+  return a == b or a and b and a.first == b.first and a.last == b.last
+end
 
-  local edit = vim.b[bufnr].ipynb_code_edit
-  if not force_syntax and edit and edit.bordered and edit.tick == changedtick
-    and vim.b[bufnr].ipynb_markdown_render_tick
-    and vim.b[bufnr].ipynb_markdown_render_tick >= edit.from_tick
-    and vim.b[bufnr].ipynb_markdown_width == width
-    and vim.b[bufnr].ipynb_markdown_reveal_fences == reveal_fences
-    and vim.b[bufnr].ipynb_markdown_active_cell == active_cell_key then
-    vim.api.nvim_buf_clear_namespace(bufnr, namespace, edit.row, edit.row + 1)
-    if not active_cell or edit.row < active_cell.first or edit.row >= active_cell.last then
-      local line = vim.api.nvim_buf_get_lines(bufnr, edit.row, edit.row + 1, false)[1] or ""
-      render_code_line(bufnr, edit.row, line)
-    end
-    vim.b[bufnr].ipynb_markdown_render_tick = changedtick
-    return
+local function move_range(range, first, last, new_last)
+  if not range or range.last <= first then return end
+  local delta = new_last - last
+  if range.first >= last then
+    range.first, range.last = range.first + delta, range.last + delta
+  else
+    range.first = math.min(range.first, first)
+    range.last = math.max(new_last, range.last + delta)
   end
+end
 
-  clear(bufnr)
-
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local frontmatter_end
-  if lines[1] == "---" and lines[2] == "jupyter:" then
-    for index = 3, #lines do
-      if lines[index] == "---" then frontmatter_end = index; break end
-    end
+local function first_fence(fences, row)
+  local low, high = 1, #fences + 1
+  while low < high do
+    local middle = math.floor((low + high) / 2)
+    if fences[middle].row < row then low = middle + 1 else high = middle end
   end
-  vim.b[bufnr].ipynb_frontmatter_end = frontmatter_end
-  if frontmatter_end then
-    local kernel = vim.b[bufnr].ipynb_read_kernel
-    local label = type(kernel) == "string" and ("Kernel: " .. kernel:gsub("[\r\n]", " ")) or "Metadata"
-    vim.b[bufnr].ipynb_metadata_label = label
-  end
-  local in_code_block = false
-  local fence_row = nil
-  local fence_label
-  local fence_ticks
+  return low
+end
 
+local function view(buf)
+  if views[buf] then return views[buf] end
+  local state = {}
+  views[buf] = state
+  vim.api.nvim_buf_attach(buf, false, {
+    on_detach = function() views[buf] = nil end,
+    on_bytes = function(_, _, _, _, col, _, old_rows, old_col)
+      state.replaced_lines = col == 0 and old_rows > 0 and old_col == 0
+    end,
+    on_lines = function(_, _, tick, first, last, new_last)
+      local fences = state.fences
+      if not fences then return end
+      local lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
+      if (first == 0 and (state.metadata_start or lines[1] == "---"
+        or #lines == 0 and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "---"))
+        or first < (state.frontmatter_end or (state.metadata_start and 2 or 0))
+        or state.open_frontmatter then
+        state.fences = nil
+        return
+      end
+      local next_fence = first_fence(fences, first)
+      if fences[next_fence] and fences[next_fence].row < last then
+        state.fences = nil
+        return
+      end
+      for _, line in ipairs(lines) do
+        if line:sub(1, 3) == "```" then state.fences = nil; return end
+      end
+      if last ~= new_last then
+        for i = next_fence, #fences do fences[i].row = fences[i].row + new_last - last end
+        for _, range in ipairs(state.dirty) do move_range(range, first, last, new_last) end
+      end
+      move_range(state.active, first, last, new_last)
+      move_range(state.cursor, first, last, new_last)
+      -- Deleted marks can collapse onto the first surviving row (or the new EOF).
+      local count = vim.api.nvim_buf_line_count(buf)
+      local changed_first = math.min(first, count - 1)
+      local changed_last = math.min(count, new_last + ((last > new_last or state.replaced_lines) and 1 or 0))
+      local dirty = state.dirty
+      dirty[#dirty + 1] = { first = changed_first, last = changed_last }
+      state.tick = tick
+    end,
+  })
+  return state
+end
+
+local function scan_layout(buf, state, lines)
+  local fences, ticks, labeled = {}, nil, false
+  local frontmatter = lines[1] == "---" and lines[2] == "jupyter:"
+  local last
   for index, line in ipairs(lines) do
-    local row = index - 1
+    if frontmatter and not last and index >= 3 and line == "---" then last = index end
+    local opening, language = line:match("^(```+)%s*([%w_+-]+)")
+    local closing = line:match("^(```+)%s*$")
+    if not ticks and opening then
+      ticks, labeled = opening, true
+      fences[#fences + 1] = { row = index - 1, inside = true, label = language_label(language) }
+    elseif closing and (not ticks or #closing >= #ticks) then
+      local label = labeled and "" or nil
+      if ticks then ticks = nil else ticks = closing end
+      labeled = false
+      fences[#fences + 1] = { row = index - 1, inside = ticks ~= nil, label = label }
+    end
+  end
+  state.fences, state.frontmatter_end, state.open_frontmatter = fences, last, frontmatter and not last
+  state.metadata_start = lines[1] == "---"
+  vim.b[buf].ipynb_frontmatter_end = last
+  if last then
+    local kernel = vim.b[buf].ipynb_read_kernel
+    vim.b[buf].ipynb_metadata_label = type(kernel) == "string" and ("Kernel: " .. kernel:gsub("[\r\n]", " ")) or "Metadata"
+  end
+end
 
-    if not require("ipynb.markdown_integration").active() and index > (frontmatter_end or 0) and not in_code_block then
+local function render_rows(buf, state, first, lines, active, cursor, width, integration)
+  local fences = state.fences
+  local next_fence = first_fence(fences, first)
+  local inside = next_fence > 1 and fences[next_fence - 1].inside
+  for index, line in ipairs(lines) do
+    local row = first + index - 1
+    if not integration and row >= (state.frontmatter_end or 0) and not inside then
       local hashes = line:match("^(#+)%s+")
       if hashes then
         local level = math.min(#hashes, 6)
-        vim.api.nvim_buf_set_extmark(bufnr, namespace, row, 0, {
+        vim.api.nvim_buf_set_extmark(buf, namespace, row, 0, {
           line_hl_group = "IpyNotebookHeading" .. level,
           priority = 90,
         })
@@ -339,7 +385,7 @@ local function render(bufnr, force_syntax)
 
       local col, overlay, group = list_overlay(line)
       if overlay then
-        vim.api.nvim_buf_set_extmark(bufnr, namespace, row, col, {
+        vim.api.nvim_buf_set_extmark(buf, namespace, row, col, {
           virt_text = { { overlay, group } },
           virt_text_pos = "overlay",
           hl_mode = "combine",
@@ -348,50 +394,96 @@ local function render(bufnr, force_syntax)
       end
     end
 
-    local ticks, language = line:match("^(```+)%s*([%w_+-]+)")
-    local closing = line:match("^(```+)%s*$")
-    local editing_fence = editing and row == cursor_row and line:match("^%s*`+")
-    if not in_code_block and language then
-      in_code_block = true
-      fence_row = row
-      fence_label = language_label(language)
-      fence_ticks = ticks
-      if not editing_fence and not (active_cell and row >= active_cell.first and row < active_cell.last) then
-        vim.api.nvim_buf_set_extmark(bufnr, namespace, row, 0, {
-          virt_text = border("╭─", "╮", fence_label, width),
+    local reveal = active and row >= active.first and row < active.last
+    local fence = fences[next_fence]
+    if fence and fence.row == row then
+      local label = fence.label
+      if label and not reveal and row ~= cursor then
+        local opening = label ~= ""
+        vim.api.nvim_buf_set_extmark(buf, namespace, row, 0, {
+          virt_text = opening and border("╭─", "╮", label, width) or border("╰", "╯", "", width),
           end_col = #line,
           conceal = "",
           virt_text_pos = "overlay",
-          hl_mode = "combine",
+          hl_mode = opening and "combine" or nil,
           line_hl_group = "IpyNotebookCodeBlock",
           priority = 300,
         })
       end
-    elseif closing and (not fence_ticks or #closing >= #fence_ticks) then
-      local active_fence = active_cell and row >= active_cell.first and row < active_cell.last
-      if in_code_block and fence_row ~= nil and not active_fence and not editing_fence then
-        vim.api.nvim_buf_set_extmark(bufnr, namespace, row, 0, {
-          virt_text = border("╰", "╯", "", width),
-          end_col = #line,
-          conceal = "",
-          virt_text_pos = "overlay",
-          line_hl_group = "IpyNotebookCodeBlock",
-          priority = 300,
-        })
-      end
-      in_code_block = not in_code_block
-      fence_row = nil
-      fence_ticks = in_code_block and closing or nil
-    elseif in_code_block and not (active_cell and row >= active_cell.first and row < active_cell.last) then
-      render_code_line(bufnr, row, line)
+      next_fence, inside = next_fence + 1, fence.inside
+    elseif inside and not reveal then
+      render_code_line(buf, row, line)
     end
   end
-  vim.b[bufnr].ipynb_markdown_render_tick = changedtick
-  vim.b[bufnr].ipynb_markdown_width = width
-  vim.b[bufnr].ipynb_markdown_reveal_fences = reveal_fences
-  vim.b[bufnr].ipynb_markdown_active_cell = active_cell_key
-  vim.b[bufnr].ipynb_markdown_active_first = active_cell and active_cell.first or nil
-  vim.b[bufnr].ipynb_markdown_active_last = active_cell and active_cell.last or nil
+end
+
+local function render(buf, force_syntax)
+  if not vim.api.nvim_buf_is_loaded(buf) then return end
+
+  local state = view(buf)
+  local tick, width = vim.api.nvim_buf_get_changedtick(buf), text_width(buf)
+  local active = active_code_cell(buf)
+  local editing = vim.api.nvim_get_current_buf() == buf and vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
+  local cursor_row = editing and vim.api.nvim_win_get_cursor(0)[1] - 1 or nil
+  local cursor
+  if cursor_row and (vim.api.nvim_buf_get_lines(buf, cursor_row, cursor_row + 1, false)[1] or ""):match("^%s*`+") then
+    cursor = { first = cursor_row, last = cursor_row + 1 }
+  end
+  local integration = require("ipynb.markdown_integration").active()
+  setup_syntax(buf, editing, force_syntax, integration)
+  local rendered_tick = vim.b[buf].ipynb_markdown_render_tick
+  local full = not rendered_tick or not state.fences or state.tick ~= tick
+    or state.width ~= width or state.integration ~= integration
+  if not full and rendered_tick == tick and same_range(state.active, active)
+    and same_range(state.cursor, cursor) and state.editing == editing then return end
+  if rendered_tick ~= tick and not vim.api.nvim_get_mode().mode:match("^[iR]") then
+    pcall(require("ipynb.cells").executable, buf)
+  end
+
+  local hidden_fence = cursor and cursor.first
+  if full then
+    clear(buf)
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    scan_layout(buf, state, lines)
+    render_rows(buf, state, 0, lines, active, hidden_fence, width, integration)
+  else
+    local ranges = state.dirty
+    local function add(range)
+      if range then ranges[#ranges + 1] = range end
+    end
+    if not same_range(state.active, active) then add(state.active); add(active) end
+    if not same_range(state.cursor, cursor) then add(state.cursor); add(cursor) end
+    table.sort(ranges, function(a, b) return a.first < b.first end)
+    local i, count = 1, vim.api.nvim_buf_line_count(buf)
+    while i <= #ranges do
+      local first, last = ranges[i].first, ranges[i].last
+      i = i + 1
+      while ranges[i] and ranges[i].first <= last do
+        last = math.max(last, ranges[i].last)
+        i = i + 1
+      end
+      if first < count and first < last then
+        last = math.min(last, count)
+        -- Clearing the namespace by row also deletes a rail ending on its first row.
+        local finish = last == count and -1 or { last - 1, -1 }
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, namespace, { first, 0 }, finish, {})) do
+          vim.api.nvim_buf_del_extmark(buf, namespace, mark[1])
+        end
+        local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
+        render_rows(buf, state, first, lines, active, hidden_fence, width, integration)
+      end
+    end
+  end
+
+  state.tick, state.width, state.integration, state.editing = tick, width, integration, editing
+  state.active, state.cursor, state.dirty = active, cursor, {}
+  vim.b[buf].ipynb_markdown_render_tick = tick
+  vim.b[buf].ipynb_markdown_width = width
+  vim.b[buf].ipynb_markdown_reveal_fences = editing
+  vim.b[buf].ipynb_markdown_active_cell = active and (active.first .. ":" .. active.last)
+    or cursor and ("fence:" .. cursor.first) or ""
+  vim.b[buf].ipynb_markdown_active_first = active and active.first or nil
+  vim.b[buf].ipynb_markdown_active_last = active and active.last or nil
 end
 
 function M.enable(bufnr)
@@ -440,6 +532,7 @@ function M.disable(bufnr)
   end
 
   require("ipynb.guides").disable(bufnr)
+  if views[bufnr] then views[bufnr].fences = nil end
   clear(bufnr)
   metadata_fold(bufnr, false)
   require("ipynb.cell_header").clear(bufnr)
