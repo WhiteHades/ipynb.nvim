@@ -350,6 +350,14 @@ function M.sync(buf, cells)
   return true, changed_any
 end
 
+-- A whole cell whose opening fence no longer sits above its anchor was deleted.
+local function deleted(cell, begin_pos)
+  if not cell.ui.end_fence then return false end
+  if begin_pos.line == 0 or begin_pos.line >= vim.api.nvim_buf_line_count(cell.buf) then return true end
+  local opening = vim.api.nvim_buf_get_lines(cell.buf, begin_pos.line - 1, begin_pos.line, false)[1]
+  return opening:match("^```+%s*[%w_+-]+") == nil
+end
+
 function M.positions(buf)
   buf = number(buf, vim.api.nvim_get_current_buf())
   local state = buffers[buf]
@@ -357,7 +365,9 @@ function M.positions(buf)
   local result = {}
   for _, cell in ipairs(state.order) do
     local begin_pos, end_pos = current_positions(cell)
-    if begin_pos and end_pos then
+    if begin_pos and deleted(cell, begin_pos) then
+      result[#result + 1] = { id = cell.id, deleted = true }
+    elseif begin_pos and end_pos then
       result[#result + 1] = {
         id = cell.id,
         begin = array_position(begin_pos),
