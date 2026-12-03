@@ -55,7 +55,11 @@ local function receive(message)
   elseif closing then
     return
   elseif message.event == "cells" then
-    local _, changed = ui().sync(message.buf, message.cells)
+    local _, changed, missing = ui().sync(message.buf, message.cells, message.order)
+    if missing and job then
+      -- The editor dropped cells the engine considers delivered; ask for every view again.
+      vim.fn.chansend(job, vim.json.encode({ id = 0, method = "resend", params = { buf = message.buf } }) .. "\n")
+    end
     -- Execution changes saved outputs even when the code stays unchanged.
     if changed and vim.api.nvim_buf_is_valid(message.buf) then
       for _, cell in ipairs(message.cells or {}) do

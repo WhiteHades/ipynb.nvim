@@ -170,7 +170,7 @@ impl Engine {
                     .filter(|cell| cell.buf == *attached_buf && cell.kernel == previous)
                 {
                     cell.kernel = id.clone();
-                    self.view_cache.remove(&cell.id);
+                    self.rendered.remove(&cell.id);
                 }
                 self.dirty.insert(*attached_buf);
             }
@@ -183,7 +183,7 @@ impl Engine {
         for cell in self.cells.iter_mut().filter(|cell| cell.buf == buf) {
             if !self.kernels.contains_key(&cell.kernel) {
                 cell.kernel = id.clone();
-                self.view_cache.remove(&cell.id);
+                self.rendered.remove(&cell.id);
                 self.dirty.insert(buf);
             }
         }

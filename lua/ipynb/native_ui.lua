@@ -275,16 +275,39 @@ function M.configure(opts)
   for buf in pairs(buffers) do refresh(buf, true) end
 end
 
-function M.sync(buf, cells)
+-- With `ids`, `cells` holds only changed views and `ids` lists every cell in order.
+-- Returns false for `missing` when an unchanged id has no local cell.
+function M.sync(buf, cells, ids)
   if view.shutting_down then return false end
   buf = number(buf, vim.api.nvim_get_current_buf())
   if not valid_buf(buf) or type(cells) ~= "table" then return false end
   local state = buffers[buf] or { by_id = {}, order = {}, selected_id = nil }
   buffers[buf] = state
-  local seen, order, changed_any = {}, {}, false
+  local seen, order, changed_any, missing = {}, {}, false, false
+  local entries = cells
+  if type(ids) == "table" then
+    local incoming_by_id = {}
+    for _, incoming in ipairs(cells) do
+      if type(incoming) == "table" and incoming.id ~= nil then incoming_by_id[tostring(incoming.id)] = incoming end
+    end
+    entries = {}
+    for _, id in ipairs(ids) do
+      local key = tostring(id)
+      local incoming = incoming_by_id[key]
+      if incoming then
+        entries[#entries + 1] = incoming
+      elseif state.by_id[key] then
+        entries[#entries + 1] = key
+      else
+        missing = true
+      end
+    end
+  end
 
-  for _, incoming in ipairs(cells) do
-    if type(incoming) == "table" and incoming.id ~= nil then
+  for _, incoming in ipairs(entries) do
+    if type(incoming) == "string" then
+      seen[incoming], order[#order + 1] = true, state.by_id[incoming]
+    elseif type(incoming) == "table" and incoming.id ~= nil then
       local key = tostring(incoming.id)
       local cell = state.by_id[key]
       local normalized = vim.tbl_extend("force", incoming, { buf = buf })
@@ -347,7 +370,7 @@ function M.sync(buf, cells)
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
   end
   refresh(buf, false)
-  return true, changed_any
+  return true, changed_any, missing
 end
 
 function M.positions(buf)
