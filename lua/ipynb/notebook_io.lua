@@ -122,7 +122,9 @@ local function write_notebook(jupytext, path, _metadata, bufnr)
   if bufnr == 0 then bufnr = vim.api.nvim_get_current_buf() end
   M.check_read(bufnr)
   path = vim.fn.fnamemodify(path, ":p")
-  local in_place = write_in_place(path, bufnr)
+  local named = write_in_place(path, bufnr)
+  -- :saveas renames the buffer first; the stored mtime still belongs to the file it was read from.
+  local in_place = same_file(vim.b[bufnr].ipynb_disk_path or vim.api.nvim_buf_get_name(bufnr), path)
   local expected_mtime = in_place and vim.b[bufnr].mtime or vim.NIL
   local name = vim.api.nvim_buf_get_name(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
@@ -131,11 +133,11 @@ local function write_notebook(jupytext, path, _metadata, bufnr)
     return vim.fn.IpynbNotebookWrite(path, table.concat(lines, "\n"), expected_mtime)
   end)
   if vim.api.nvim_buf_get_name(bufnr) == name and vim.api.nvim_buf_get_changedtick(bufnr) == tick
-    and (in_place or vim.o.cpoptions:find("%+") ~= nil) then
+    and (named or vim.o.cpoptions:find("%+") ~= nil) then
     vim.api.nvim_set_option_value("modified", false, { buf = bufnr })
   end
-  if in_place and write_in_place(path, bufnr) and result and result.mtime then
-    vim.b[bufnr].mtime = result.mtime
+  if named and write_in_place(path, bufnr) and result and result.mtime then
+    vim.b[bufnr].mtime, vim.b[bufnr].ipynb_disk_path = result.mtime, path
   end
   return result
 end
@@ -156,6 +158,7 @@ function M.setup(jupytext)
       result = open_fallback(jupytext, path, bufnr)
     end
     vim.b[bufnr].ipynb_read_incomplete = nil
+    vim.b[bufnr].ipynb_disk_path = vim.fn.fnamemodify(path, ":p")
     return result
   end
   jupytext.write_notebook = function(path, metadata, bufnr)
