@@ -329,7 +329,7 @@ function M.call(name, args, bang)
   end
   if name == "IpynbNotebookWrite" then
     local p = context()
-    p.path, p.text, p.mtime = args[1], args[2], args[3]
+    p.path, p.text, p.mtime, p.origin = args[1], args[2], args[3], args[4]
     local result = M.request("write", p)
     vim.b.ipynb_native_write = true
     return result
