@@ -51,25 +51,47 @@ local function report_module(label, module, required)
   return false
 end
 
-local function run_import(interpreter, module)
-  if vim.system then
-    local result = vim.system({ interpreter, "-c", "import " .. module }, { text = true }):wait()
-    return result.code == 0, result.stderr or result.stdout
-  end
+local function probe_imports(interpreter, modules)
+  local script = [[
+import importlib, json, sys
 
-  local output = vim.fn.system({ interpreter, "-c", "import " .. module })
-  return vim.v.shell_error == 0, output
+checks = {}
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+        checks[name] = True
+    except Exception as error:
+        checks[name] = f"{type(error).__name__}: {error}"
+
+if checks.get("jupytext") is True:
+    try:
+        from jupytext import __version__
+        from packaging.version import Version
+        if Version(__version__) >= Version("1.19.6"):
+            checks["version"] = __version__
+    except Exception:
+        pass
+print(json.dumps(checks))
+]]
+  local command = vim.list_extend({ interpreter, "-c", script }, modules)
+  local ok, result = pcall(function() return vim.system(command, { text = true }):wait() end)
+  if not ok then return { error = tostring(result) } end
+  if result.code == 0 then
+    local decoded, imports = pcall(vim.json.decode, last_line(result.stdout) or "")
+    if decoded and type(imports) == "table" then return imports end
+  end
+  return { error = last_line(result.stderr) or last_line(result.stdout) or "Python checks returned no result" }
 end
 
-local function report_import(interpreter, label, module)
-  local ok, output = run_import(interpreter, module)
-  if ok then
+local function report_import(imports, label, module)
+  local result = imports[module]
+  if result == true then
     vim.health.ok(label .. " imports")
     return true
   end
 
   local message = label .. " failed to import"
-  local detail = last_line(output)
+  local detail = last_line(result or imports.error)
   if detail then
     message = message .. ": " .. detail
   end
@@ -145,11 +167,14 @@ function M.check()
   end
 
   local python_ok = report_command("python", python, true)
+  local imports = python_ok and probe_imports(python, { "ipykernel", "jupyter_client", "jupytext", "nbformat" })
   report_command("jupytext", jupytext, true)
   if options.auto_setup ~= false then report_command("uv (automatic project setup)", "uv", true) end
   if kernel_python then
-    report_command("project kernel python", kernel_python, true)
-    report_import(kernel_python, "project ipykernel", "ipykernel")
+    if report_command("project kernel python", kernel_python, true) then
+      local project_imports = kernel_python == python and imports or probe_imports(kernel_python, { "ipykernel" })
+      report_import(project_imports, "project ipykernel", "ipykernel")
+    end
     vim.health.info("Project working directory: " .. (project.cwd or "unknown"))
   elseif project.error then
     vim.health.warn(project.error)
@@ -166,19 +191,18 @@ function M.check()
     report_parser(parser)
   end
 
-  if python_ok then
+  if imports then
     for _, dependency in ipairs({
       { "ipykernel", "ipykernel" },
       { "jupyter client", "jupyter_client" },
       { "jupytext python package", "jupytext" },
       { "nbformat", "nbformat" },
     }) do
-      report_import(python, dependency[1], dependency[2])
+      report_import(imports, dependency[1], dependency[2])
     end
     vim.health.info("Notebook JSON uses Rust serde_json; the helper does not use Neovim's Python host")
-    local version = vim.system({ python, "-c", "import jupytext; from packaging.version import Version; print(jupytext.__version__); raise SystemExit(Version(jupytext.__version__) < Version('1.19.6'))" }, { text = true }):wait()
-    if version.code == 0 then
-      vim.health.ok("Jupytext " .. (last_line(version.stdout) or "1.19.6+"))
+    if imports.version then
+      vim.health.ok("Jupytext " .. imports.version)
     else
       vim.health.error("Jupytext 1.19.6 or newer is required. Run :IpynbInstall or update the custom helper environment.")
     end
