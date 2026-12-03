@@ -128,6 +128,7 @@ return function(state, rich)
     end
     cell.ui.virt_mark = nil
     cell.ui.virt_key = nil
+    cell.ui.virt_lines = nil
     cell.ui.virt_more = nil
     cell.ui.mouse_more = nil
   end
@@ -212,11 +213,18 @@ return function(state, rich)
     anchor.line = math.max(0, math.min(anchor.line, math.max(0, count - 1)))
     local api = geometry and geometry.api or rich.provider()
     local layout = geometry and geometry.layout or vim.inspect(api.layout_key and api.layout_key() or {})
-    local key = table.concat({ cell.revision, state.config_revision, win, anchor.line, width, info.height,
-      layout, cell.ui.expanded and 1 or 0 }, ":")
+    -- Virtual lines move with the text; only placed images depend on the row.
+    local placed = type(cell.data.images) == "table" and #cell.data.images > 0
+    local key = table.concat({ cell.revision, state.config_revision, win, placed and anchor.line or "", width,
+      info.height, layout, cell.ui.expanded and 1 or 0 }, ":")
     local toggle_hint = cell.ui.virt_more and output_toggle_hint(cell.buf, context) or nil
     local cache_key = key .. ":" .. (toggle_hint or "")
     if not force and cell.ui.virt_mark and cell.ui.virt_key == cache_key then
+      local mark = vim.api.nvim_buf_get_extmark_by_id(cell.buf, output_ns, cell.ui.virt_mark, {})
+      if mark[1] ~= anchor.line and cell.ui.virt_lines then
+        vim.api.nvim_buf_set_extmark(cell.buf, output_ns, anchor.line, 0,
+          { id = cell.ui.virt_mark, virt_lines = cell.ui.virt_lines, strict = false })
+      end
       if context and not geometry then
         local after_win = source_window(cell.buf)
         local after = valid_win(after_win) and vim.fn.getwininfo(after_win)[1]
@@ -256,6 +264,7 @@ return function(state, rich)
     local mark_options = { virt_lines = virt_lines, strict = false }
     if cell.ui.virt_mark then mark_options.id = cell.ui.virt_mark end
     cell.ui.virt_mark = vim.api.nvim_buf_set_extmark(cell.buf, output_ns, anchor.line, 0, mark_options)
+    cell.ui.virt_lines = virt_lines
     cell.ui.virt_key = key .. ":" .. (toggle_hint or "")
     for _, record in ipairs(rich.image_records(cell, "virt")) do pcall(record.api.render, record.id) end
     if #rich.image_records(cell, "virt") > 0 then rich.image_canvas(win, true) end
