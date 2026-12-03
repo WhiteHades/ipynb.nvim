@@ -13,6 +13,22 @@ use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 #[test]
+fn event_sender_disconnects_before_waking_engine() {
+    let (events, receive) = mpsc::channel();
+    let receive = Mutex::new(receive);
+    let sender = EventSender {
+        events: Some(events),
+        wake: Some(Arc::new(move || {
+            assert_eq!(
+                receive.lock().unwrap().try_recv(),
+                Err(TryRecvError::Disconnected)
+            );
+        })),
+    };
+    drop(sender);
+}
+
+#[test]
 fn hmac_signature_is_lowercase_sha256_over_four_json_parts() {
     let parts = [
         b"one".to_vec(),
