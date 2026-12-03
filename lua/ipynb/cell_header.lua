@@ -2,14 +2,16 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace("ipynb-cell-header")
 local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 local pending = false
+-- Header text by extmark id; marks move with the text, so unchanged headers stay put.
+local shown = {}
 
 function M.clear(buf)
+  shown[buf] = nil
   if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1) end
 end
 
 function M.refresh(buf)
-  M.clear(buf)
-  if not vim.api.nvim_buf_is_valid(buf) or vim.b[buf].ipynb_markdown_enabled ~= true then return end
+  if not vim.api.nvim_buf_is_valid(buf) or vim.b[buf].ipynb_markdown_enabled ~= true then return M.clear(buf) end
   local wins = vim.fn.win_findbuf(buf)
   local width
   for _, win in ipairs(wins) do
@@ -17,7 +19,18 @@ function M.refresh(buf)
     local available = info.width - info.textoff
     width = width and math.min(width, available) or available
   end
-  if not width or width < 20 then return end
+  if not width or width < 20 then return M.clear(buf) end
+  local texts = shown[buf] or {}
+  shown[buf] = texts
+  local marks = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, namespace, 0, -1, {})) do
+    if marks[mark[2]] then
+      vim.api.nvim_buf_del_extmark(buf, namespace, mark[1])
+      texts[mark[1]] = nil
+    else
+      marks[mark[2]] = mark[1]
+    end
+  end
   local animate = vim.g.ipynb_animations ~= false and vim.g.snacks_animate ~= false and #vim.api.nvim_list_uis() > 0
   local editing = vim.api.nvim_get_current_buf() == buf and vim.api.nvim_get_mode().mode:match("^[iR]")
   local active = editing and vim.b[buf].ipynb_markdown_active_cell
@@ -41,13 +54,22 @@ function M.refresh(buf)
       end
       local edge = " ─╮"
       local text = (" Cell %d  In[%s]  %s%s"):format(index, count, label, edge)
-      if vim.fn.strdisplaywidth(text) > width - 12 then text = (" %d  In[%s]%s"):format(index, count, edge) end
-      if vim.fn.strdisplaywidth(text) > width - 12 then text = (" %d%s"):format(index, edge) end
+      if vim.api.nvim_strwidth(text) > width - 12 then text = (" %d  In[%s]%s"):format(index, count, edge) end
+      if vim.api.nvim_strwidth(text) > width - 12 then text = (" %d%s"):format(index, edge) end
       busy = busy or (moving and text:find("Running", 1, true) ~= nil)
-      vim.api.nvim_buf_set_extmark(buf, namespace, row, 0, {
-        virt_text = { { text, cell.group } }, virt_text_pos = "right_align", priority = 310,
-      })
+      local id, value = marks[row], text .. "\0" .. cell.group
+      marks[row] = nil
+      if not id or texts[id] ~= value then
+        id = vim.api.nvim_buf_set_extmark(buf, namespace, row, 0, {
+          id = id, virt_text = { { text, cell.group } }, virt_text_pos = "right_align", priority = 310,
+        })
+        texts[id] = value
+      end
     end
+  end
+  for _, id in pairs(marks) do
+    vim.api.nvim_buf_del_extmark(buf, namespace, id)
+    texts[id] = nil
   end
   if busy and not pending then
     pending = true
