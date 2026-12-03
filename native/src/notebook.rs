@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -339,11 +339,34 @@ fn file_digest_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub(crate) fn file_digest(path: &Path) -> Result<String> {
+    let mut hash = Sha256::new();
+    std::io::copy(&mut File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+struct DigestWriter<'a> {
+    file: &'a mut File,
+    hash: &'a mut Sha256,
+}
+
+impl Write for DigestWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 fn write_file_atomic(
     path: &Path,
     expected: Option<&Value>,
     create_new: bool,
-    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<()>,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<Value> {
     let target = write_target(path)?;
     let expected_digest = expected
@@ -386,8 +409,12 @@ fn write_file_atomic(
             parent.display()
         )
     })?;
+    let mut hash = Sha256::new();
     {
-        let mut output = BufWriter::new(temporary.as_file_mut());
+        let mut output = BufWriter::new(DigestWriter {
+            file: temporary.as_file_mut(),
+            hash: &mut hash,
+        });
         write(&mut output).context("could not serialize notebook representation")?;
         output
             .flush()
@@ -404,23 +431,13 @@ fn write_file_atomic(
     }
 
     let mtime = file_mtime(temporary.path())?.context("temporary notebook disappeared")?;
-    let mut hash = Sha256::new();
-    let mut file = File::open(temporary.path())?;
-    let mut buffer = [0; 32768];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
     let digest = format!("{:x}", hash.finalize());
 
     // The conversion can take long enough for another process to modify the
     // file. Check once more immediately before the replacement.
     check_mtime(&target, expected)?;
     if let Some(expected_digest) = expected_digest
-        && !expected_digest.eq_ignore_ascii_case(&file_digest_bytes(&fs::read(&target)?))
+        && !expected_digest.eq_ignore_ascii_case(&file_digest(&target)?)
     {
         bail!("notebook changed on disk since it was opened");
     }

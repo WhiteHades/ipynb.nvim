@@ -1,9 +1,7 @@
 //! Jupytext plans conversions; the engine guards and commits their files.
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::Engine;
@@ -18,21 +16,7 @@ struct FileState {
 impl FileState {
     fn read(path: &Path) -> Result<Self> {
         let mtime = notebook::file_mtime(path)?;
-        let digest = if mtime.is_some() {
-            let mut file = std::fs::File::open(path)?;
-            let mut hash = Sha256::new();
-            let mut buffer = [0; 32768];
-            loop {
-                let count = file.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                hash.update(&buffer[..count]);
-            }
-            Some(format!("{:x}", hash.finalize()))
-        } else {
-            None
-        };
+        let digest = mtime.map(|_| notebook::file_digest(path)).transpose()?;
         if notebook::file_mtime(path)? != mtime {
             bail!("{} changed while it was read", path.display());
         }
@@ -203,7 +187,9 @@ impl Engine {
             observed.insert(source.clone(), FileState::read(&source)?);
         }
         let current = self.current_notebook(params)?;
-        before.check(&path)?;
+        if matches!(action, "info" | "pipe" | "check") {
+            before.check(&path)?;
+        }
         let changed = self.changed_pairs(&path, &observed);
         if action == "info" {
             let mut info = self
@@ -279,20 +265,26 @@ impl Engine {
             }
         }
         // Render and check every file before changing the first destination.
+        let sole_target =
+            (writes.len() == 1).then(|| Path::new(writes[0]["path"].as_str().unwrap()));
         for (file, state) in &observed {
-            state.check(file)?;
+            // The atomic write checks its own destination immediately before replacement.
+            if sole_target != Some(file.as_path()) {
+                state.check(file)?;
+            }
         }
         let mut paths = Vec::new();
         let mut mtime = Value::Null;
         for entry in writes.iter() {
             let target = Path::new(entry["path"].as_str().unwrap());
             let previous = &observed[target];
-            let result = (|| -> Result<Value> {
-                previous.check(target)?;
-                let expected = previous.mtime.map(|mtime| json!(mtime));
-                notebook::write_representation_atomic(target, entry, expected.as_ref())
-            })()
-            .with_context(|| format!("Jupytext save failed; files already written: {:?}", paths))?;
+            let expected = previous
+                .mtime
+                .map(|mtime| json!({"mtime":mtime,"digest":previous.digest}));
+            let result = notebook::write_representation_atomic(target, entry, expected.as_ref())
+                .with_context(|| {
+                    format!("Jupytext save failed; files already written: {:?}", paths)
+                })?;
             paths.push(target.to_owned());
             observed.insert(target.to_owned(), FileState::written(&result)?);
             if target == path {
