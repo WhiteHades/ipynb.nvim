@@ -20,6 +20,7 @@ fn cell(kernel: &str, source: &str) -> Cell {
         status: "done",
         success: true,
         old: false,
+        deleted: false,
         clear_next: false,
         started: None,
         elapsed: 0.0,

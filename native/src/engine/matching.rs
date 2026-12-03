@@ -90,7 +90,7 @@ impl Engine {
         let mut cells: Vec<_> = self
             .cells
             .iter()
-            .filter(|c| c.buf == buf && kernel.is_none_or(|k| c.kernel == k))
+            .filter(|c| c.buf == buf && !c.deleted && kernel.is_none_or(|k| c.kernel == k))
             .collect();
         cells.sort_by_key(|c| c.begin);
         if cells.is_empty() {
@@ -191,7 +191,11 @@ impl Engine {
         buf: u64,
         normalized: &Value,
     ) -> Result<()> {
-        let cells: Vec<_> = self.cells.iter().filter(|cell| cell.buf == buf).collect();
+        let cells: Vec<_> = self
+            .cells
+            .iter()
+            .filter(|cell| cell.buf == buf && !cell.deleted)
+            .collect();
         let nb_cells = notebook["cells"]
             .as_array_mut()
             .context("Notebook cells must be an array")?;
