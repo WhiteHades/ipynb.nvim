@@ -185,15 +185,12 @@ def read_request(request: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _read_positions(text: str, config: Any) -> tuple[Any, list[tuple[tuple[int, int], tuple[int, int]]]]:
-    from jupytext.jupytext import TextNotebookConverter
-
-    reader = TextNotebookConverter(
-        {"extension": ".md", "format_name": read_format_from_metadata(text, ".md") or "markdown"}, config
-    )
-    implementation = copy(reader.implementation)
-    if implementation.cell_reader_class is None:
-        raise ValueError("Notebook text format does not support editor cell positions")
+def _read_text(text: str, config: Any) -> tuple[Any, list[tuple[tuple[int, int], tuple[int, int]]] | None]:
+    """Parse Jupytext Markdown once and record where each code cell sits in the editor text."""
+    implementation = get_format_implementation(".md", read_format_from_metadata(text, ".md") or "markdown")
+    reader_class = implementation.cell_reader_class
+    if reader_class is None:
+        return jupytext.reads(text, fmt="md:markdown", config=config), None
     ranges = []
     points = []
     row, col = 0, 0
@@ -206,7 +203,7 @@ def _read_positions(text: str, config: Any) -> tuple[Any, list[tuple[tuple[int, 
     line_count = len(points)
     points.append((row, col))
 
-    class PositionedReader(implementation.cell_reader_class):
+    class PositionedReader(reader_class):
         def read(self, lines):
             start = line_count - len(lines)
             cell, consumed = super().read(lines)
@@ -215,9 +212,12 @@ def _read_positions(text: str, config: Any) -> tuple[Any, list[tuple[tuple[int, 
                 ranges.append((points[first], points[first + len(self.org_content)]))
             return cell, consumed
 
+    # Jupytext builds its reader from this shared format entry; the converter serves one request at a time.
     implementation.cell_reader_class = PositionedReader
-    reader.implementation = implementation
-    notebook = reader.reads(text)
+    try:
+        notebook = jupytext.reads(text, fmt="md:markdown", config=config)
+    finally:
+        implementation.cell_reader_class = reader_class
     if len(ranges) != sum(cell.cell_type == "code" for cell in notebook.cells):
         raise ValueError("Notebook parser returned inconsistent editor cell positions")
     return notebook, ranges
@@ -226,8 +226,8 @@ def _read_positions(text: str, config: Any) -> tuple[Any, list[tuple[tuple[int, 
 def convert_request(request: dict[str, Any]) -> Any:
     config = _context(request["path"])[1] if request.get("path") else None
     cache = request.get("cache") is not False
-    transient = request.get("cache") == "positions"
     positioned = "positions" in request
+    transient_request = request.get("cache") == "positions"
     text = str(request.get("text", ""))
     key = None
     if cache and len(text) <= 1_000_000:
@@ -244,29 +244,34 @@ def convert_request(request: dict[str, Any]) -> Any:
         except (TypeError, ValueError):
             pass
         else:
-            key = (transient, positioned, str(_path(request["path"])) if request.get("path") else None,
+            key = (str(_path(request["path"])) if request.get("path") else None,
                    jupytext.__version__, settings, text)
     if key is not None and key in _convert_cache:
-        source, ranges = _convert_cache[key]
+        source, ranges, transient = _convert_cache[key]
         _convert_cache.move_to_end(key)
     else:
-        source, ranges = (_read_positions(text, config) if positioned
-                          else (jupytext.reads(text, fmt="md:markdown", config=config), None))
-        if cache and key is not None and len(source.cells) <= 4096:
-            if not transient:
-                for cached_key in list(_convert_cache):
-                    if not cached_key[0]:
-                        del _convert_cache[cached_key]
-            _convert_cache[key] = source, ranges
-            while (len(_convert_cache) > 3
-                   or sum(len(entry[-1]) for entry in _convert_cache) > 1_000_000
-                   or sum(len(entry[0].cells) for entry in _convert_cache.values()) > 4096):
-                oldest_transient = next((cached_key for cached_key in _convert_cache if cached_key[0]), None)
-                if oldest_transient is None:
-                    _convert_cache.popitem(last=False)
-                else:
-                    del _convert_cache[oldest_transient]
+        # Saving asks for cell positions and then the notebook of the same text; one parse serves both.
+        source, ranges = _read_text(text, config)
+        transient = True
+    if cache and key is not None and len(source.cells) <= 4096:
+        if transient and not transient_request:
+            # Keep one ordinary parse so repeated conversions keep their cell ids.
+            for cached_key in list(_convert_cache):
+                if cached_key != key and not _convert_cache[cached_key][2]:
+                    del _convert_cache[cached_key]
+            transient = False
+        _convert_cache[key] = source, ranges, transient
+        while (len(_convert_cache) > 3
+               or sum(len(entry[-1]) for entry in _convert_cache) > 1_000_000
+               or sum(len(entry[0].cells) for entry in _convert_cache.values()) > 4096):
+            oldest_transient = next((cached_key for cached_key, entry in _convert_cache.items() if entry[2]), None)
+            if oldest_transient is None:
+                _convert_cache.popitem(last=False)
+            else:
+                del _convert_cache[oldest_transient]
     if positioned:
+        if ranges is None:
+            raise ValueError("Notebook text format does not support editor cell positions")
         first_points = [first for first, _ in ranges]
         positions = {}
         for identity, (row, col) in request["positions"]:
