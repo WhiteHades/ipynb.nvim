@@ -219,7 +219,21 @@ pub fn split_lines(notebook: &mut Value) {
 }
 
 pub fn write_atomic(path: &Path, notebook: &Value, expected: Option<&Value>) -> Result<Value> {
-    write_file_atomic(path, expected, false, |output| {
+    write_notebook(path, notebook, expected, false)
+}
+
+/// Writes a notebook to a path that must not exist yet.
+pub fn write_new(path: &Path, notebook: &Value) -> Result<Value> {
+    write_notebook(path, notebook, None, true)
+}
+
+fn write_notebook(
+    path: &Path,
+    notebook: &Value,
+    expected: Option<&Value>,
+    create_new: bool,
+) -> Result<Value> {
+    write_file_atomic(path, expected, create_new, |output| {
         let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
         notebook.serialize(&mut serde_json::Serializer::with_formatter(
             &mut *output,
