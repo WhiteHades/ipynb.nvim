@@ -414,9 +414,17 @@ local function install_runtime()
       error("Notebook parser installation failed for " .. language .. ": " .. tostring(err or loaded))
     end
   end
-  local result = vim.system({ "cargo", "build", "--release", "--locked" },
-    { cwd = root .. "/native", text = true }):wait()
-  if result.code ~= 0 then error("Rust engine build failed: " .. (result.stderr or result.stdout)) end
+  local release = root .. "/native/target/release"
+  vim.fn.mkdir(release, "p")
+  local build = assert(vim.uv.fs_mkdtemp(release .. "/.install-XXXXXX"))
+  local ok, failure = pcall(function()
+    local result = vim.system({ "cargo", "build", "--release", "--locked", "--target-dir", build },
+      { cwd = root .. "/native", text = true }):wait()
+    if result.code ~= 0 then error("Rust engine build failed: " .. (result.stderr or result.stdout), 0) end
+    assert(vim.uv.fs_rename(build .. "/release/ipynb-engine", release .. "/ipynb-engine"))
+  end)
+  vim.fs.rm(build, { recursive = true, force = true })
+  if not ok then error(failure, 0) end
   vim.notify("notebook runtime installed. restart neovim before opening notebooks.")
 end
 
