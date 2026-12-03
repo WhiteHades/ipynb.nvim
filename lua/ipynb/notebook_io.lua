@@ -130,7 +130,9 @@ local function write_notebook(jupytext, path, _metadata, bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
   local result = vim.api.nvim_buf_call(bufnr, function()
-    return vim.fn.IpynbNotebookWrite(path, table.concat(lines, "\n"), expected_mtime)
+    -- A copy keeps the attachments and cell ids of the notebook the buffer was read from.
+    local origin = not in_place and vim.b[bufnr].ipynb_disk_path or vim.NIL
+    return vim.fn.IpynbNotebookWrite(path, table.concat(lines, "\n"), expected_mtime, origin)
   end)
   if vim.api.nvim_buf_get_name(bufnr) == name and vim.api.nvim_buf_get_changedtick(bufnr) == tick
     and (named or vim.o.cpoptions:find("%+") ~= nil) then

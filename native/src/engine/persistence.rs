@@ -141,8 +141,13 @@ impl Engine {
 
     pub(super) fn current_notebook(&mut self, params: &Value) -> Result<Value> {
         let path = Self::path(params)?;
-        let existing = if path.is_file() && std::fs::metadata(path)?.len() > 0 {
-            Some(self.read_compatible_notebook(path)?)
+        let source = params["origin"]
+            .as_str()
+            .map(Path::new)
+            .filter(|origin| origin.is_file())
+            .unwrap_or(path);
+        let existing = if source.is_file() && std::fs::metadata(source)?.len() > 0 {
+            Some(self.read_compatible_notebook(source)?)
         } else {
             None
         };
