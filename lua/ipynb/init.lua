@@ -223,16 +223,23 @@ local function set_notebook_keymaps(bufnr)
   local function run_cells(scope)
     local row = vim.api.nvim_win_get_cursor(0)[1] - 1
     local spans = require("ipynb.cells").executable(bufnr, true)
-    local found = false
+    local selected = {}
     for _, cell in ipairs(spans) do
       local first, last = cell.begin[1] - 1, cell["end"][1] + 1
       if scope == "all" or (scope == "above" and first <= row) or (first <= row and row <= last) then
-        local begin, finish = cell.begin, cell["end"]
-        vim.fn.IpynbEvaluateRange(begin[1] + 1, finish[1] + 1, begin[2] + 1, finish[2] + 1)
-        found = true
+        selected[#selected + 1] = cell
       end
     end
-    if not found then vim.notify("Place the cursor inside a code cell.", vim.log.levels.INFO) end
+    if #selected == 0 then
+      vim.notify("Place the cursor inside a code cell.", vim.log.levels.INFO)
+    elseif scope == "cell" then
+      for _, cell in ipairs(selected) do
+        local begin, finish = cell.begin, cell["end"]
+        vim.fn.IpynbEvaluateRange(begin[1] + 1, finish[1] + 1, begin[2] + 1, finish[2] + 1)
+      end
+    else
+      require("ipynb.native").evaluate_spans(selected)
+    end
   end
   local run_cell = run_with_kernel(function() run_cells("cell") end)
   local run_all = run_with_kernel(function() run_cells("all") end)

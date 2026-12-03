@@ -297,14 +297,30 @@ local function saved_kernel(params, requested, callback)
   return kernel(params, requested, callback)
 end
 
+local function execution_range(buf, first, last, source)
+  local final_line = vim.api.nvim_buf_get_lines(buf, last[1], last[1] + 1, false)[1] or ""
+  local finish = last[2] < 0 and #final_line + last[2] + 1 or last[2]
+  finish = math.min(#final_line, finish)
+  return {
+    begin = first, ["end"] = { last[1], finish },
+    source = source or table.concat(vim.api.nvim_buf_get_text(buf, first[1], first[2], last[1], finish, {}), "\n"),
+  }
+end
+
 local function evaluate(first, last, requested, source)
   local params = context()
-  params.begin, params["end"] = first, last
-  local final_line = vim.api.nvim_buf_get_lines(params.buf, last[1], last[1] + 1, false)[1] or ""
-  if last[2] < 0 then last[2] = #final_line + last[2] + 1 end
-  last[2] = math.min(#final_line, last[2])
-  params.source = source or table.concat(vim.api.nvim_buf_get_text(params.buf, first[1], first[2], last[1], last[2], {}), "\n")
+  local range = execution_range(params.buf, first, last, source)
+  params.begin, params["end"], params.source = range.begin, range["end"], range.source
   return kernel(params, requested, function(p) return M.request("execute", p) end)
+end
+
+function M.evaluate_spans(spans)
+  local params = context()
+  params.ranges = {}
+  for _, span in ipairs(spans) do
+    params.ranges[#params.ranges + 1] = execution_range(params.buf, span.begin, span["end"])
+  end
+  return kernel(params, nil, function(p) return M.request("execute_batch", p) end)
 end
 
 local function saved_state_path()
