@@ -1,11 +1,33 @@
 use anyhow::Result;
 use base64::Engine as _;
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::PathBuf;
 
 use super::{Cell, Engine, text};
 
 impl Engine {
+    pub(super) fn open_html(&mut self, buf: u64, id: u64) -> Result<Value> {
+        let Some(html) = self
+            .cells
+            .iter()
+            .find(|cell| cell.buf == buf && cell.id == id)
+            .and_then(Cell::html)
+        else {
+            return Ok(Value::Null);
+        };
+        if let Some(path) = self.html_assets.get(&id).filter(|path| path.is_file()) {
+            return Ok(json!(&**path));
+        }
+        let mut file = tempfile::Builder::new()
+            .suffix(".html")
+            .tempfile_in(self.assets.path())?;
+        file.write_all(text(html).as_bytes())?;
+        let path = json!(file.path());
+        self.html_assets.insert(id, file.into_temp_path());
+        Ok(path)
+    }
+
     fn asset(&self, extension: &str, bytes: &[u8]) -> Result<PathBuf> {
         use sha2::{Digest, Sha256};
         let path = self
@@ -22,14 +44,10 @@ impl Engine {
         let mut segments = vec![];
         let mut lines = vec![];
         let mut images = vec![];
-        let mut html = Value::Null;
         let has_images = self.options["image_provider"].as_str().unwrap_or("none") != "none";
         for output in &cell.outputs {
             let kind = output["output_type"].as_str().unwrap_or("");
             let data = &output["data"];
-            if let Some(value) = data.get("text/html") {
-                html = json!(self.asset("html", text(value).as_bytes())?);
-            }
             if self.options["show_mimetype_debug"]
                 .as_bool()
                 .unwrap_or(false)
@@ -143,7 +161,8 @@ impl Engine {
         Ok(
             json!({"id":cell.id,"buf":cell.buf,"kernel":cell.kernel,"begin":cell.begin,"end":cell.end,
             "source":cell.source,"execution_count":cell.count,"status":cell.status,"success":cell.success,
-            "old":cell.old,"deleted":cell.deleted,"elapsed":cell.elapsed,"lines":lines,"images":images,"html":html,"segments":segments}),
+            "old":cell.old,"deleted":cell.deleted,"elapsed":cell.elapsed,"lines":lines,"images":images,"html":cell.html().is_some(),
+            "html_revision":cell.html_revision,"segments":segments}),
         )
     }
 }

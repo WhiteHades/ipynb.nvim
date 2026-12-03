@@ -346,7 +346,8 @@ function M.sync(buf, cells, ids)
           not vim.deep_equal(previous.execution_count, normalized.execution_count)
           or not vim.deep_equal(previous.segments, normalized.segments)
           or not vim.deep_equal(previous.images, normalized.images)
-          or not vim.deep_equal(previous.html, normalized.html))
+          or previous.html ~= normalized.html
+          or previous.html_revision ~= normalized.html_revision)
         cell.data = vim.deepcopy(normalized)
       end
       if cell.ui.hidden and previous_status ~= normalized.status

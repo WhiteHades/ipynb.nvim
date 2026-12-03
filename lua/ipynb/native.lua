@@ -68,8 +68,12 @@ local function receive(message)
       cell_status[key] = cell.status
       if tonumber(message.buf) == vim.api.nvim_get_current_buf() and not cell.old
         and cell.status == "done" and previous ~= nil and previous ~= "done" then
-        if runtime_options.auto_open_html_in_browser and cell.html and cell.html ~= vim.NIL then
-          ui().open_browser(cell.id)
+        if runtime_options.auto_open_html_in_browser and cell.html == true then
+          vim.schedule(function()
+            if closing or not job or vim.api.nvim_get_current_buf() ~= message.buf then return end
+            local ok, failure = pcall(ui().open_browser, cell.id)
+            if not ok then notify(tostring(failure)) end
+          end)
         end
         if runtime_options.auto_image_popup and type(cell.images) == "table" and #cell.images > 0 then
           ui().image_popup(cell.id)

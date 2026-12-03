@@ -496,7 +496,9 @@ return function(state)
 
   function M.open_browser(cell_id)
     local cell = state.find_cell(cell_id)
-    return cell and open_path(cell.data.html, state.options.open_cmd) or false
+    if not cell or cell.data.html ~= true then return false end
+    local path = require("ipynb.native").request("open_html", { buf = cell.buf, cell = cell.id })
+    return open_path(path, state.options.open_cmd)
   end
 
   function M.yank(cell_id, register)
