@@ -100,7 +100,7 @@ local function receive(message)
             root = detail.cwd, cwd = detail.cwd, reason = detail.reason,
           }
         end
-        if detail.language and detail.language:match("^python") then
+        if type(detail.language) == "string" and detail.language:match("^python") then
           vim.b[buf].ipynb_execution_python = detail.python
           require("ipynb").refresh_python_lsp(buf)
         end
