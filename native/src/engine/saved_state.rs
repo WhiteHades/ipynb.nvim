@@ -170,6 +170,7 @@ impl Engine {
                 count,
                 success,
                 outputs,
+                html_revision: 0,
                 status: "done",
                 old: true,
                 deleted: false,

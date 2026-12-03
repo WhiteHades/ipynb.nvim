@@ -14,6 +14,7 @@ pub(super) struct Cell {
     pub(super) source: String,
     pub(super) notebook_id: Option<String>,
     pub(super) outputs: Vec<Value>,
+    pub(super) html_revision: u64,
     pub(super) count: Value,
     pub(super) status: &'static str,
     pub(super) success: bool,
@@ -23,6 +24,15 @@ pub(super) struct Cell {
     pub(super) clear_next: bool,
     pub(super) started: Option<Instant>,
     pub(super) elapsed: f64,
+}
+
+impl Cell {
+    pub(super) fn html(&self) -> Option<&Value> {
+        self.outputs
+            .iter()
+            .rev()
+            .find_map(|output| output["data"].get("text/html"))
+    }
 }
 
 impl Engine {
@@ -89,6 +99,9 @@ impl Engine {
             c.buf != buf || !(c.begin < end && begin < c.end) && !(c.begin == begin && c.end == end)
         });
         self.prune_requests();
+        if let Some(id) = old_id {
+            self.html_assets.remove(&id);
+        }
         let id = old_id.unwrap_or_else(|| {
             let id = self.next_cell;
             self.next_cell += 1;
@@ -104,6 +117,7 @@ impl Engine {
             source,
             notebook_id,
             outputs: vec![],
+            html_revision: 0,
             count: Value::Null,
             status: "new",
             success: true,
@@ -121,6 +135,7 @@ impl Engine {
         let live: std::collections::HashSet<u64> = self.cells.iter().map(|c| c.id).collect();
         self.requests.retain(|_, id| live.contains(id));
         self.rendered.retain(|id| live.contains(id));
+        self.html_assets.retain(|id, _| live.contains(id));
     }
 
     pub(super) fn execute_cell(&mut self, id: u64) -> Result<()> {
@@ -138,6 +153,7 @@ impl Engine {
             .context("Kernel is unavailable")?;
         let request = kernel.execute(&cell.source)?;
         self.rendered.remove(&id);
+        self.html_assets.remove(&id);
         cell.outputs.clear();
         cell.count = Value::Null;
         cell.status = "hold";

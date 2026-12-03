@@ -16,6 +16,7 @@ fn cell(kernel: &str, source: &str) -> Cell {
         source: source.into(),
         notebook_id: None,
         outputs: vec![],
+        html_revision: 0,
         count: Value::Null,
         status: "done",
         success: true,

@@ -48,6 +48,7 @@ pub struct Engine {
     next_cell: u64,
     options: Value,
     assets: tempfile::TempDir,
+    html_assets: HashMap<u64, tempfile::TempPath>,
     read_cache: Option<ReadCache>,
     paired: HashMap<PathBuf, jupytext::PairState>,
     dirty: BTreeSet<u64>,
@@ -86,6 +87,7 @@ impl Engine {
             next_cell: 1,
             options: json!({}),
             assets: tempfile::Builder::new().prefix("ipynb-native-").tempdir()?,
+            html_assets: HashMap::new(),
             dirty: BTreeSet::new(),
             rendered: HashSet::new(),
             events: vec![],
@@ -231,6 +233,7 @@ impl Engine {
                     }
                     if params["clear"].as_bool().unwrap_or(false) {
                         self.cells.retain(|c| c.kernel != id);
+                        self.prune_requests();
                     }
                 }
                 Ok(Value::Null)
@@ -257,6 +260,7 @@ impl Engine {
                 Ok(Value::Null)
             }
             "export" => self.export(params),
+            "open_html" => self.open_html(buf, params["cell"].as_u64().context("Cell required")?),
             "save" => {
                 self.save(params)?;
                 Ok(Value::Null)

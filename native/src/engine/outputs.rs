@@ -92,6 +92,10 @@ impl Engine {
                 for cell in self.cells.iter_mut().filter(|c| c.kernel == kernel) {
                     for output in &mut cell.outputs {
                         if output["transient"]["display_id"].as_str() == Some(display_id) {
+                            if output["data"].get("text/html") != content["data"].get("text/html") {
+                                self.html_assets.remove(&cell.id);
+                                cell.html_revision += 1;
+                            }
                             output["data"] = content["data"].clone();
                             output["metadata"] = content["metadata"].clone();
                             self.rendered.remove(&cell.id);
@@ -138,12 +142,14 @@ impl Engine {
                 if content["wait"].as_bool().unwrap_or(false) {
                     cell.clear_next = true;
                 } else {
+                    self.html_assets.remove(&id);
                     cell.outputs.clear();
                     cell.clear_next = false;
                 }
             }
             "stream" | "display_data" | "execute_result" | "error" => {
                 if cell.clear_next {
+                    self.html_assets.remove(&id);
                     cell.outputs.clear();
                     cell.clear_next = false;
                 }
@@ -164,6 +170,9 @@ impl Engine {
                     let previous = last.unwrap();
                     append_text(&mut previous["text"], &output["text"]);
                 } else {
+                    if output["data"].get("text/html").is_some() {
+                        self.html_assets.remove(&id);
+                    }
                     cell.outputs.push(output);
                 }
             }
