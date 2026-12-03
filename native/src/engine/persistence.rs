@@ -274,7 +274,17 @@ impl Engine {
             if overwrite {
                 self.check_pair_file(path)?;
             }
-            let result = notebook::write_atomic(&dest, &notebook, overwrite.then_some(&expected))?;
+            let result = if overwrite {
+                notebook::write_atomic(&dest, &notebook, Some(&expected))?
+            } else {
+                if dest.exists() {
+                    bail!(
+                        "{} already exists; remove it or export with ! to update the notebook",
+                        dest.display()
+                    );
+                }
+                notebook::write_new(&dest, &notebook)?
+            };
             if overwrite {
                 self.refresh_pair_file(path, &result)?;
             }
