@@ -35,8 +35,26 @@ impl Engine {
             .expect("engine response timed out");
         assert_ne!(message["event"], "error", "{message}");
         if message["event"] == "cells" {
-            self.cells
-                .insert(message["buf"].as_u64().unwrap(), message["cells"].clone());
+            let buf = message["buf"].as_u64().unwrap();
+            let known = self.cells.remove(&buf).unwrap_or(json!([]));
+            let find = |list: &Value, id: &Value| {
+                list.as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|cell| &cell["id"] == id)
+                    .cloned()
+            };
+            let merged: Vec<Value> = message["order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| {
+                    find(&message["cells"], id)
+                        .or_else(|| find(&known, id))
+                        .expect("unchanged cell was never sent")
+                })
+                .collect();
+            self.cells.insert(buf, json!(merged));
         }
         if message["event"] == "input" {
             self.send(

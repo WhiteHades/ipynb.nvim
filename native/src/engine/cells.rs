@@ -37,7 +37,7 @@ impl Engine {
                             .as_str()
                             .is_some_and(|source| cell.source != source)
                     {
-                        self.view_cache.remove(&cell.id);
+                        self.rendered.remove(&cell.id);
                     }
                     cell.begin = point(&pos["begin"]);
                     cell.end = point(&pos["end"]);
@@ -83,7 +83,7 @@ impl Engine {
             self.next_cell += 1;
             id
         });
-        self.view_cache.remove(&id);
+        self.rendered.remove(&id);
         self.cells.push(Cell {
             id,
             buf,
@@ -108,7 +108,7 @@ impl Engine {
     pub(super) fn prune_requests(&mut self) {
         let live: std::collections::HashSet<u64> = self.cells.iter().map(|c| c.id).collect();
         self.requests.retain(|_, id| live.contains(id));
-        self.view_cache.retain(|id, _| live.contains(id));
+        self.rendered.retain(|id| live.contains(id));
     }
 
     pub(super) fn execute_cell(&mut self, id: u64) -> Result<()> {
@@ -125,7 +125,7 @@ impl Engine {
             .get_mut(&cell.kernel)
             .context("Kernel is unavailable")?;
         let request = kernel.execute(&cell.source)?;
-        self.view_cache.remove(&id);
+        self.rendered.remove(&id);
         cell.outputs.clear();
         cell.count = Value::Null;
         cell.status = "hold";

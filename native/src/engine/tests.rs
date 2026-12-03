@@ -239,20 +239,24 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
         engine.cells = vec![first, second];
         engine.requests.insert("one".into(), 1);
         engine.dirty.insert(1);
-        engine.events().unwrap();
-        // A sentinel proves the unchanged view was reused rather than rendered.
-        engine.view_cache.get_mut(&2).unwrap()["reused"] = json!(true);
+        assert_eq!(
+            engine.events().unwrap()[0]["cells"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         engine.handle_message(
             "test",
             &runtime_message("stream", "one", json!({"name":"stdout","text":" added"})),
         );
-        assert!(!engine.view_cache.contains_key(&1));
-        assert!(engine.view_cache.contains_key(&2));
+        assert!(!engine.rendered.contains(&1));
+        assert!(engine.rendered.contains(&2));
         let events = engine.events().unwrap();
+        assert_eq!(events[0]["order"], json!([1, 2]));
         let views = events[0]["cells"].as_array().unwrap();
-        assert_eq!(views.len(), 2);
+        assert_eq!(views.len(), 1);
         assert_eq!(views[0]["lines"], json!(["one added"]));
-        assert_eq!(views[1]["reused"], true);
         engine.sync_positions(&json!({"positions":[
             {"id":"2","source":"ignored"},
             {"id":99,"source":"unknown"},
@@ -260,17 +264,16 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
             {"id":2,"begin":[1,0],"end":[1,3],"source":"new"},
             {"id":2,"begin":[2,0],"end":[2,3]}
         ]}));
-        assert!(!engine.view_cache.contains_key(&2));
+        assert!(!engine.rendered.contains(&2));
         assert_eq!(engine.cells[0].source, "one");
         assert_eq!(engine.cells[1].source, "new");
         assert_eq!(engine.cells[1].begin, [2, 0]);
         engine
             .dispatch("options", &json!({"show_mimetype_debug":true}))
             .unwrap();
-        assert!(engine.view_cache.is_empty());
+        assert!(engine.rendered.is_empty());
         assert!(engine.dirty.contains(&1));
         engine.events().unwrap();
-        engine.view_cache.get_mut(&2).unwrap()["reused"] = json!(true);
         let directory = tempfile::tempdir().unwrap();
         let spec = directory.path().join("kernel.json");
         std::fs::write(
@@ -290,8 +293,8 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
             .iter()
             .find(|event| event["event"] == "cells")
             .unwrap()["cells"];
+        assert_eq!(views[1]["id"], 2);
         assert_eq!(views[1]["kernel"], "rebound");
-        assert!(views[1]["reused"].is_null());
     }
     {
         let directory = tempfile::tempdir().unwrap();

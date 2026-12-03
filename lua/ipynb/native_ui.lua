@@ -275,16 +275,39 @@ function M.configure(opts)
   for buf in pairs(buffers) do refresh(buf, true) end
 end
 
-function M.sync(buf, cells)
+-- With `ids`, `cells` holds only changed views and `ids` lists every cell in order.
+-- Also returns whether an unchanged id had no local cell, and whether saved output changed.
+function M.sync(buf, cells, ids)
   if view.shutting_down then return false end
   buf = number(buf, vim.api.nvim_get_current_buf())
   if not valid_buf(buf) or type(cells) ~= "table" then return false end
   local state = buffers[buf] or { by_id = {}, order = {}, selected_id = nil }
   buffers[buf] = state
-  local seen, order, changed_any = {}, {}, false
+  local seen, order, changed_any, missing, persisted = {}, {}, false, false, false
+  local entries = cells
+  if type(ids) == "table" then
+    local incoming_by_id = {}
+    for _, incoming in ipairs(cells) do
+      if type(incoming) == "table" and incoming.id ~= nil then incoming_by_id[tostring(incoming.id)] = incoming end
+    end
+    entries = {}
+    for _, id in ipairs(ids) do
+      local key = tostring(id)
+      local incoming = incoming_by_id[key]
+      if incoming then
+        entries[#entries + 1] = incoming
+      elseif state.by_id[key] then
+        entries[#entries + 1] = key
+      else
+        missing = true
+      end
+    end
+  end
 
-  for _, incoming in ipairs(cells) do
-    if type(incoming) == "table" and incoming.id ~= nil then
+  for _, incoming in ipairs(entries) do
+    if type(incoming) == "string" then
+      seen[incoming], order[#order + 1] = true, state.by_id[incoming]
+    elseif type(incoming) == "table" and incoming.id ~= nil then
       local key = tostring(incoming.id)
       local cell = state.by_id[key]
       local normalized = vim.tbl_extend("force", incoming, { buf = buf })
@@ -316,7 +339,16 @@ function M.sync(buf, cells)
         }
         state.by_id[key] = cell
       end
-      if changed then cell.data = vim.deepcopy(normalized) end
+      if changed then
+        local previous = cell.data
+        -- Status changes on cells of a stopped kernel do not change the saved notebook.
+        persisted = persisted or not normalized.old or previous ~= nil and (
+          not vim.deep_equal(previous.execution_count, normalized.execution_count)
+          or not vim.deep_equal(previous.segments, normalized.segments)
+          or not vim.deep_equal(previous.images, normalized.images)
+          or not vim.deep_equal(previous.html, normalized.html))
+        cell.data = vim.deepcopy(normalized)
+      end
       if cell.ui.hidden and previous_status ~= normalized.status
         and (normalized.status == "hold" or normalized.status == "running") then
         cell.ui.hidden = false
@@ -347,7 +379,7 @@ function M.sync(buf, cells)
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
   end
   refresh(buf, false)
-  return true, changed_any
+  return true, changed_any, missing, persisted
 end
 
 function M.positions(buf)

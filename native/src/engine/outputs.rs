@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use std::time::Instant;
 
-use super::{Engine, text};
+use super::{Cell, Engine, text};
 
 impl Engine {
     pub fn poll(&mut self) -> Result<()> {
@@ -54,7 +54,7 @@ impl Engine {
                     .map(|t| t.elapsed().as_secs_f64())
                     .unwrap_or(cell.elapsed);
                 cell.clear_next = false;
-                self.view_cache.remove(&cell.id);
+                self.rendered.remove(&cell.id);
                 self.dirty.insert(cell.buf);
             }
             if kind == "kernel_stopped" {
@@ -68,7 +68,7 @@ impl Engine {
                 self.requests.retain(|_, id| !ids.contains(id));
                 for cell in self.cells.iter_mut().filter(|cell| cell.kernel == kernel) {
                     cell.old = true;
-                    self.view_cache.remove(&cell.id);
+                    self.rendered.remove(&cell.id);
                     self.dirty.insert(cell.buf);
                 }
                 // Keep associations and save metadata so stopped results remain usable.
@@ -84,7 +84,7 @@ impl Engine {
                         if output["transient"]["display_id"].as_str() == Some(display_id) {
                             output["data"] = content["data"].clone();
                             output["metadata"] = content["metadata"].clone();
-                            self.view_cache.remove(&cell.id);
+                            self.rendered.remove(&cell.id);
                             self.dirty.insert(cell.buf);
                         }
                     }
@@ -159,34 +159,42 @@ impl Engine {
             }
             _ => return,
         }
-        self.view_cache.remove(&cell.id);
+        self.rendered.remove(&cell.id);
         self.dirty.insert(cell.buf);
     }
 
     pub fn events(&mut self) -> Result<Vec<Value>> {
-        let dirty: Vec<u64> = self.dirty.iter().copied().collect();
-        for buf in dirty {
-            let ids: Vec<(usize, u64)> = self
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.buf == buf)
-                .map(|(index, c)| (index, c.id))
-                .collect();
-            let mut views = Vec::with_capacity(ids.len());
-            for (index, id) in ids {
-                if !self.view_cache.contains_key(&id) {
-                    let cell = self.cells[index].clone();
-                    let view = self.view(&cell)?;
-                    self.view_cache.insert(id, view);
-                }
-                views.push(self.view_cache[&id].clone());
+        // Rendering borrows the engine mutably; the cells move out for the pass.
+        let cells = std::mem::take(&mut self.cells);
+        let mut result = Ok(());
+        while let Some(buf) = self.dirty.pop_first() {
+            if let Err(error) = self.cell_event(&cells, buf) {
+                self.dirty.insert(buf);
+                result = Err(error);
+                break;
             }
-            self.events
-                .push(json!({"event":"cells", "buf":buf, "cells":views}));
-            self.dirty.remove(&buf);
         }
+        self.cells = cells;
+        result?;
         Ok(std::mem::take(&mut self.events))
+    }
+
+    // Each event names every cell in order and carries only views that changed.
+    fn cell_event(&mut self, cells: &[Cell], buf: u64) -> Result<()> {
+        let mut order = vec![];
+        let mut views = vec![];
+        let mut fresh = vec![];
+        for cell in cells.iter().filter(|cell| cell.buf == buf) {
+            order.push(cell.id);
+            if !self.rendered.contains(&cell.id) {
+                views.push(self.view(cell)?);
+                fresh.push(cell.id);
+            }
+        }
+        self.rendered.extend(fresh);
+        self.events
+            .push(json!({"event":"cells", "buf":buf, "order":order, "cells":views}));
+        Ok(())
     }
 }
 

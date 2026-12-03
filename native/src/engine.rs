@@ -12,7 +12,7 @@ mod tests;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::kernel::Kernel;
@@ -51,7 +51,8 @@ pub struct Engine {
     read_cache: Option<ReadCache>,
     paired: HashMap<PathBuf, jupytext::PairState>,
     dirty: BTreeSet<u64>,
-    view_cache: HashMap<u64, Value>,
+    // Cells whose current view the editor already holds.
+    rendered: HashSet<u64>,
     events: Vec<Value>,
 }
 
@@ -86,7 +87,7 @@ impl Engine {
             options: json!({}),
             assets: tempfile::Builder::new().prefix("ipynb-native-").tempdir()?,
             dirty: BTreeSet::new(),
-            view_cache: HashMap::new(),
+            rendered: HashSet::new(),
             events: vec![],
             read_cache: None,
             paired: HashMap::new(),
@@ -103,7 +104,7 @@ impl Engine {
             }
             "configure" => {
                 self.options = params.clone();
-                self.view_cache.clear();
+                self.rendered.clear();
                 Ok(self.state())
             }
             "available" => {
@@ -211,7 +212,7 @@ impl Engine {
                         .collect();
                     self.requests.retain(|_, cell| !old_requests.contains(cell));
                     for cell in self.cells.iter_mut().filter(|c| c.kernel == id) {
-                        self.view_cache.remove(&cell.id);
+                        self.rendered.remove(&cell.id);
                         cell.status = "done";
                         cell.old = true;
                         self.dirty.insert(cell.buf);
@@ -252,8 +253,15 @@ impl Engine {
                 self.load(params)?;
                 Ok(Value::Null)
             }
+            "resend" => {
+                for cell in self.cells.iter().filter(|cell| cell.buf == buf) {
+                    self.rendered.remove(&cell.id);
+                }
+                self.dirty.insert(buf);
+                Ok(Value::Null)
+            }
             "options" => {
-                self.view_cache.clear();
+                self.rendered.clear();
                 if let Some(opts) = params.as_object() {
                     for (k, v) in opts {
                         self.options[k] = v.clone();
