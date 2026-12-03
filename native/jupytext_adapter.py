@@ -407,9 +407,12 @@ def action_request(request: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("sync source must belong to the notebook's resolved pairs")
             _prepare_external_format(selected["fmt"])
             inputs = jupytext.read(source, fmt=selected["fmt"], as_version=4, config=config)
-            if selected["fmt"]["extension"] != ".ipynb":
+            if selected["fmt"]["extension"] == ".ipynb":
+                # A chosen notebook already holds its outputs and is kept whole.
+                notebook = inputs
+            else:
                 check_file_version(inputs, source, str(path))
-            notebook = combine_inputs_with_outputs(inputs, notebook, fmt=selected["fmt"])
+                notebook = combine_inputs_with_outputs(inputs, notebook, fmt=selected["fmt"])
             if _pairs(notebook, path, config) != pairs:
                 raise ValueError("sync source changes pairing; use the pair action to select new destinations")
 
