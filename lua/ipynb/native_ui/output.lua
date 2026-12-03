@@ -92,14 +92,12 @@ return function(state, rich)
     if not first or not last then return end
     local buffer = state.buffers[cell.buf]
     local tick = vim.api.nvim_buf_get_changedtick(cell.buf)
-    local spans
-    if vim.b[cell.buf].ipynb_code_spans_tick == tick then
-      if not buffer.layout_known_spans or buffer.layout_known_tick ~= tick then
-        buffer.layout_known_tick = tick
-        buffer.layout_known_spans = vim.b[cell.buf].ipynb_code_spans
-      end
-      spans = buffer.layout_known_spans
-    else
+    local spans = buffer.layout_known_tick == tick and buffer.layout_known_spans or nil
+    if not spans then
+      spans = require("ipynb.cells").cached(cell.buf, tick)
+      buffer.layout_known_spans, buffer.layout_known_tick = spans, tick
+    end
+    if not spans then
       if buffer.layout_tick ~= tick then
         buffer.layout_tick = tick
         local ok, parsed = pcall(require("ipynb.cells").spans, cell.buf)

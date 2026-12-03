@@ -164,7 +164,7 @@ local cells = package.loaded['ipynb.cells']
 vim.api.nvim_buf_set_lines(buf, -1, -1, false, {'', ''})
 package.loaded['ipynb.cells'] = {spans=function()
   return {{begin={0,0}, ['end']={2,0}}}
-end}
+end, cached=cells.cached}
 vim.b[buf].ipynb_code_spans_tick = nil
 ui.refresh(buf)
 local function anchor()
