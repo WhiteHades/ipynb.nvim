@@ -1,5 +1,7 @@
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":h:h")
 vim.opt.rtp:prepend(root)
+local native = require("ipynb.native")
+native.setup({ python = vim.env.IPYNB_TEST_PYTHON or "python3" })
 local cells = require("ipynb.cells")
 vim.api.nvim_buf_set_lines(0, 0, -1, false, {
   "# example", "", "```python", "print(1)", "```", "", "```python", "print(2)", "```",
@@ -17,4 +19,5 @@ lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 assert(table.concat(lines, "\n"):find("<!-- #region -->", 1, true))
 vim.api.nvim_win_set_cursor(0, { 1, 0 })
 assert(cells.current() == nil)
+native.call("IpynbOnExitPre")
 print("pass: cell detection, advance, append code and markdown")
