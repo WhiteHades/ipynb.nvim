@@ -51,6 +51,48 @@ local function contains(ranges, row)
   return false
 end
 
+local cell_ranges = {}
+
+-- Reports whether the text after `lines` starts inside a Python string literal.
+local function opens_string(lines)
+  local quote
+  for _, line in ipairs(lines) do
+    local index, length = 1, #line
+    while index <= length do
+      local char = line:sub(index, index)
+      if quote then
+        if char == "\\" then
+          index = index + 2
+        elseif line:sub(index, index + #quote - 1) == quote then
+          index, quote = index + #quote, nil
+        else
+          index = index + 1
+        end
+      elseif char == "#" then
+        break
+      elseif char == '"' or char == "'" then
+        quote = line:sub(index, index + 2) == char:rep(3) and char:rep(3) or char
+        index = index + #quote
+      else
+        index = index + 1
+      end
+    end
+    if quote and #quote == 1 and #line:match("\\*$") % 2 == 0 then quote = nil end
+  end
+  return quote ~= nil
+end
+
+-- Vim's Python indent finds strings through syntax items, which Markdown cells lack.
+function M.expr()
+  local buf, row = vim.api.nvim_get_current_buf(), vim.v.lnum - 1
+  local first
+  for _, range in ipairs(cell_ranges[buf] or {}) do
+    if range[1] <= row and (not first or range[1] > first) then first = range[1] end
+  end
+  if first and first < row and opens_string(vim.api.nvim_buf_get_lines(buf, first, row, false)) then return -1 end
+  return vim.fn.eval(vim.b[buf].ipynb_python_indentexpr or "-1")
+end
+
 function M.attach(buf)
   if not vim.api.nvim_buf_is_valid(buf) or not vim.b[buf].notebook_markdown
     or vim.b[buf].ipynb_python_indent_attached then return end
@@ -67,6 +109,7 @@ function M.attach(buf)
     local tick = vim.api.nvim_buf_get_changedtick(buf)
     local edit = vim.b[buf].ipynb_code_edit
     if not edit or edit.tick ~= tick or current_tick < edit.from_tick then ranges = python_ranges(buf) end
+    cell_ranges[buf] = ranges
     current_tick = tick
   end
 
@@ -98,6 +141,10 @@ function M.attach(buf)
     if in_python then
       markdown_options = options(buf)
       local py = M.python_options(buf)
+      if py.indentexpr:match("^python#GetIndent%(") then
+        vim.b[buf].ipynb_python_indentexpr = py.indentexpr
+        py.indentexpr = "v:lua.require'ipynb.indent'.expr()"
+      end
       for _, name in ipairs(indent_options) do
         vim.api.nvim_set_option_value(name, py[name], { buf = buf })
       end
@@ -117,6 +164,7 @@ function M.attach(buf)
   })
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = group, buffer = buf, once = true, callback = function()
+      cell_ranges[buf] = nil
       pcall(vim.api.nvim_del_augroup_by_id, group)
     end,
   })
