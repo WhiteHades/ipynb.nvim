@@ -232,6 +232,10 @@ fn run_zmq_worker(mut worker: ZmqWorker, commands: Receiver<CommandMessage>, eve
                 break;
             }
         }
+        if session.readiness_expired(now) {
+            emit_stopped(&events, "startup", "Kernel readiness timed out");
+            break;
+        }
         if session.probe_due(now) {
             match worker.transport.send_kernel_info(&session.session_id) {
                 Ok(_) => session.probe_sent(now),

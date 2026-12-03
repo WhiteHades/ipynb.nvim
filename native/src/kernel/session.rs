@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub(super) struct SessionState {
     pub(super) session_id: String,
     pub(super) ready: bool,
+    readiness_deadline: Option<Instant>,
     probe_deadline: Option<Instant>,
     shell_ready: bool,
     iopub_ready: bool,
@@ -19,12 +20,14 @@ pub(super) struct SessionState {
 
 impl SessionState {
     const KERNEL_INFO_TIMEOUT: Duration = Duration::from_secs(1);
+    const READINESS_TIMEOUT: Duration = Duration::from_secs(60);
     const IOPUB_DRAIN: Duration = Duration::from_millis(200);
 
     pub(super) fn new() -> Self {
         Self {
             session_id: Uuid::new_v4().to_string(),
             ready: false,
+            readiness_deadline: None,
             probe_deadline: None,
             shell_ready: false,
             iopub_ready: false,
@@ -37,6 +40,7 @@ impl SessionState {
     pub(super) fn reset(&mut self) {
         self.session_id = Uuid::new_v4().to_string();
         self.ready = false;
+        self.readiness_deadline = None;
         self.probe_deadline = None;
         self.shell_ready = false;
         self.iopub_ready = false;
@@ -46,7 +50,16 @@ impl SessionState {
     }
 
     pub(super) fn probe_sent(&mut self, now: Instant) {
+        self.readiness_deadline
+            .get_or_insert_with(|| now + Self::READINESS_TIMEOUT);
         self.probe_deadline = Some(now + Self::KERNEL_INFO_TIMEOUT);
+    }
+
+    pub(super) fn readiness_expired(&self, now: Instant) -> bool {
+        !self.ready
+            && self
+                .readiness_deadline
+                .is_some_and(|deadline| now >= deadline)
     }
 
     pub(super) fn probe_due(&self, now: Instant) -> bool {

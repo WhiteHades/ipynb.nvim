@@ -260,7 +260,12 @@ pub(super) fn run_external_worker(
             }
         }
 
-        if session.probe_due(Instant::now()) {
+        let now = Instant::now();
+        if session.readiness_expired(now) {
+            emit_stopped(&events, "startup", "Kernel readiness timed out");
+            break;
+        }
+        if session.probe_due(now) {
             match worker.send_kernel_info(&session.session_id) {
                 Ok(_) => session.probe_sent(Instant::now()),
                 Err(error) => {
