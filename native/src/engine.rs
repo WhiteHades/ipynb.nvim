@@ -143,23 +143,35 @@ impl Engine {
                         .collect::<Vec<_>>()
                 ))
             }
-            "execute" | "define" => {
+            "execute" | "define" | "execute_batch" => {
                 let kernel = self.selected_kernel(params)?;
                 self.kernels
                     .get(&kernel)
                     .context("Kernel is stopped; initialize it again")?
                     .ensure_open()?;
-                let id = self.new_cell(
-                    buf,
-                    kernel,
-                    point(&params["begin"]),
-                    point(&params["end"]),
-                    text(&params["source"]),
-                )?;
-                if method == "execute" {
-                    self.execute_cell(id)?;
+                let batch = method == "execute_batch";
+                let ranges = if batch {
+                    params["ranges"]
+                        .as_array()
+                        .context("Cell ranges are required")?
+                } else {
+                    std::slice::from_ref(params)
+                };
+                let mut ids = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    let id = self.new_cell(
+                        buf,
+                        kernel.clone(),
+                        point(&range["begin"]),
+                        point(&range["end"]),
+                        text(&range["source"]),
+                    )?;
+                    if method != "define" {
+                        self.execute_cell(id)?;
+                    }
+                    ids.push(id);
                 }
-                Ok(json!(id))
+                Ok(if batch { json!(ids) } else { json!(ids[0]) })
             }
             "reevaluate" => {
                 let ids: Vec<u64> = if let Some(id) = params["cell"].as_u64() {
