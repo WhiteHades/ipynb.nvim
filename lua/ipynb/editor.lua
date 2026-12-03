@@ -65,12 +65,16 @@ function M.format(buf)
         end
         local scratch = context.buf
         local formatted = vim.api.nvim_win_call(context.win, function()
+          local name = vim.api.nvim_buf_get_name(buf) .. ".cell-" .. index .. "." .. extension
+          vim.api.nvim_buf_set_name(scratch, name)
           vim.api.nvim_buf_set_lines(scratch, 0, -1, false, original)
           vim.api.nvim_win_set_cursor(context.win, { 1, 0 })
+          local filetype = vim.filetype.match({ filename = name }) or language
           if fresh then
-            vim.api.nvim_buf_set_name(scratch, vim.api.nvim_buf_get_name(buf) .. ".cell-" .. index .. "." .. extension)
             vim.bo[scratch].buftype = ""
-            vim.bo[scratch].filetype = vim.filetype.match({ filename = vim.api.nvim_buf_get_name(scratch) }) or language
+          end
+          if vim.bo[scratch].filetype ~= filetype then vim.bo[scratch].filetype = filetype end
+          if fresh then
             vim.b[scratch].autoformat = vim.b[buf].autoformat
             vim.b[scratch].disable_autoformat = vim.b[buf].disable_autoformat
             local embedded = raft and raft.buffers[language]
@@ -89,6 +93,7 @@ function M.format(buf)
           -- Stateful save hooks need the same fresh cell context as a separate file.
           context.reusable = not local_hooks
             and not stateful_hooks(scratch)
+            and #vim.lsp.get_clients({ bufnr = scratch }) == 0
             and vim.deep_equal(variables, after)
           return vim.api.nvim_buf_get_lines(scratch, 0, -1, false)
         end)
