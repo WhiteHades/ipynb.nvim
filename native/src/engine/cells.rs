@@ -144,6 +144,9 @@ impl Engine {
             .iter_mut()
             .find(|c| c.id == id)
             .context("Cell no longer exists")?;
+        if cell.deleted {
+            bail!("Cell was deleted");
+        }
         if cell.status == "running" {
             bail!("Cell is already running");
         }
