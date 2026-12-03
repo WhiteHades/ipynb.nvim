@@ -644,6 +644,8 @@ local ok, err = xpcall(function()
       and vim.w[win].ipynb_editor == true,
       'formatters must not display temporary buffers over the notebook during a save')
     format_calls = format_calls + 1
+    local cell = (format_calls - 1) % 2 == 0 and 2 or 1
+    assert(event.file:match('%.cell%-' .. cell .. '%.py$'), 'formatter received the wrong cell filename: ' .. event.file)
     format_buffers[format_calls] = event.buf
     local text = vim.api.nvim_buf_get_lines(event.buf, 0, -1, false)
     for index, line in ipairs(text) do text[index] = line:gsub('print%(  44  %)', 'print(44)') end
