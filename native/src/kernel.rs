@@ -36,15 +36,14 @@ pub fn set_wake(wake: impl Fn() + Send + Sync + 'static) {
 }
 
 /// Queues kernel events and wakes the engine, including when the worker stops.
-#[derive(Clone)]
 pub(crate) struct EventSender {
-    events: Sender<Value>,
+    events: Option<Sender<Value>>,
     wake: Option<Wake>,
 }
 
 impl EventSender {
     pub(crate) fn send(&self, event: Value) -> Result<(), SendError<Value>> {
-        let result = self.events.send(event);
+        let result = self.events.as_ref().unwrap().send(event);
         self.wake();
         result
     }
@@ -58,6 +57,7 @@ impl EventSender {
 
 impl Drop for EventSender {
     fn drop(&mut self) {
+        drop(self.events.take());
         self.wake();
     }
 }
@@ -98,7 +98,7 @@ impl Kernel {
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let event_tx = EventSender {
-            events: event_tx,
+            events: Some(event_tx),
             wake: WAKE.get().cloned(),
         };
         let worker = thread::Builder::new()
