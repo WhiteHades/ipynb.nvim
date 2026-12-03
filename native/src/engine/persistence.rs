@@ -173,7 +173,7 @@ impl Engine {
         let starts: Vec<_> = self
             .cells
             .iter()
-            .filter(|cell| cell.buf == buf)
+            .filter(|cell| cell.buf == buf && !cell.deleted)
             .map(|cell| (cell.id, cell.begin))
             .collect();
         let positioned = if starts.is_empty() {
@@ -187,7 +187,11 @@ impl Engine {
             )?)
         };
         let mut bindings = serde_json::Map::new();
-        for cell in self.cells.iter().filter(|cell| cell.buf == buf) {
+        for cell in self
+            .cells
+            .iter()
+            .filter(|cell| cell.buf == buf && !cell.deleted)
+        {
             if let (Some(id), Some(positioned), Some(index)) = (
                 &cell.notebook_id,
                 positioned.as_ref(),

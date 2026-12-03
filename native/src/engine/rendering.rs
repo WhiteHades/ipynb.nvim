@@ -142,7 +142,7 @@ impl Engine {
         Ok(
             json!({"id":cell.id,"buf":cell.buf,"kernel":cell.kernel,"begin":cell.begin,"end":cell.end,
             "source":cell.source,"execution_count":cell.count,"status":cell.status,"success":cell.success,
-            "old":cell.old,"elapsed":cell.elapsed,"lines":lines,"images":images,"html":html,"segments":segments}),
+            "old":cell.old,"deleted":cell.deleted,"elapsed":cell.elapsed,"lines":lines,"images":images,"html":html,"segments":segments}),
         )
     }
 }

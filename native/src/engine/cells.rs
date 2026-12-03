@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::time::Instant;
 
 use super::{Engine, point};
@@ -19,6 +18,8 @@ pub(super) struct Cell {
     pub(super) status: &'static str,
     pub(super) success: bool,
     pub(super) old: bool,
+    // The editor reports the cell text as deleted; undo can bring it back.
+    pub(super) deleted: bool,
     pub(super) clear_next: bool,
     pub(super) started: Option<Instant>,
     pub(super) elapsed: f64,
@@ -27,30 +28,20 @@ pub(super) struct Cell {
 impl Engine {
     pub(super) fn sync_positions(&mut self, params: &Value) {
         if let Some(positions) = params["positions"].as_array() {
-            let deleted: HashSet<u64> = positions
-                .iter()
-                .filter(|pos| pos["deleted"] == true)
-                .filter_map(|pos| pos["id"].as_u64())
-                .collect();
-            if !deleted.is_empty() {
-                let dirty = &mut self.dirty;
-                self.cells.retain(|cell| {
-                    let keep = !deleted.contains(&cell.id) || cell.status == "running";
-                    if !keep {
-                        dirty.insert(cell.buf);
-                    }
-                    keep
-                });
-                self.prune_requests();
-            }
             for pos in positions {
                 let Some(id) = pos["id"].as_u64() else {
                     continue;
                 };
-                if deleted.contains(&id) {
+                let Some(cell) = self.cells.iter_mut().find(|c| c.id == id) else {
                     continue;
+                };
+                let deleted = pos["deleted"] == true;
+                if cell.deleted != deleted {
+                    cell.deleted = deleted;
+                    self.rendered.remove(&cell.id);
+                    self.dirty.insert(cell.buf);
                 }
-                if let Some(cell) = self.cells.iter_mut().find(|c| c.id == id) {
+                if !cell.deleted {
                     if cell.begin != point(&pos["begin"])
                         || cell.end != point(&pos["end"])
                         || pos["source"]
@@ -117,6 +108,7 @@ impl Engine {
             status: "new",
             success: true,
             old: false,
+            deleted: false,
             clear_next: false,
             started: None,
             elapsed: 0.0,
