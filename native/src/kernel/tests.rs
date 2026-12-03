@@ -230,6 +230,7 @@ fn pending_execution_is_fifo_and_only_flushes_after_ready() {
     assert_eq!(session.pending.pop_front().unwrap().0, "two");
 
     let previous_session = session.session_id.clone();
+    assert!(!session.readiness_expired(started + Duration::from_secs(120)));
     session.reset();
     assert_ne!(session.session_id, previous_session);
     session.probe_sent(started);
@@ -243,6 +244,10 @@ fn pending_execution_is_fifo_and_only_flushes_after_ready() {
         !session.maybe_ready(started + Duration::from_millis(200)),
         "buffered IOPub from a previous session must not release queued work"
     );
+    let retry = started + Duration::from_secs(59);
+    session.probe_sent(retry);
+    assert!(!session.readiness_expired(retry));
+    assert!(session.readiness_expired(started + Duration::from_secs(60)));
 
     for late_channel in ["shell", "iopub"] {
         session.reset();
