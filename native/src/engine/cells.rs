@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use super::{Engine, point};
@@ -26,10 +27,29 @@ pub(super) struct Cell {
 impl Engine {
     pub(super) fn sync_positions(&mut self, params: &Value) {
         if let Some(positions) = params["positions"].as_array() {
+            let deleted: HashSet<u64> = positions
+                .iter()
+                .filter(|pos| pos["deleted"] == true)
+                .filter_map(|pos| pos["id"].as_u64())
+                .collect();
+            if !deleted.is_empty() {
+                let dirty = &mut self.dirty;
+                self.cells.retain(|cell| {
+                    let keep = !deleted.contains(&cell.id) || cell.status == "running";
+                    if !keep {
+                        dirty.insert(cell.buf);
+                    }
+                    keep
+                });
+                self.prune_requests();
+            }
             for pos in positions {
                 let Some(id) = pos["id"].as_u64() else {
                     continue;
                 };
+                if deleted.contains(&id) {
+                    continue;
+                }
                 if let Some(cell) = self.cells.iter_mut().find(|c| c.id == id) {
                     if cell.begin != point(&pos["begin"])
                         || cell.end != point(&pos["end"])
