@@ -170,14 +170,11 @@ local function set_notebook_keymaps(bufnr)
   end
 
   local function open_rich_output()
-    if pcall(vim.cmd, "IpynbImagePopup") then
-      return
-    end
-
-    if pcall(vim.cmd, "IpynbOpenInBrowser") then
-      return
-    end
-
+    local ui = require("ipynb.native_ui")
+    local ok, opened = pcall(ui.image_popup)
+    if ok and opened then return end
+    ok, opened = pcall(ui.open_browser)
+    if ok and opened then return end
     vim.notify("no rich output is available for the active cell.", vim.log.levels.INFO, { title = "notebook output" })
   end
 
