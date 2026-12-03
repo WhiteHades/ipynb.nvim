@@ -5,6 +5,16 @@ use std::time::Instant;
 use super::{Engine, text};
 
 impl Engine {
+    pub fn has_kernels(&self) -> bool {
+        !self.kernels.is_empty()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| matches!(cell.status, "hold" | "running"))
+    }
+
     pub fn poll(&mut self) -> Result<()> {
         let messages: Vec<(String, Value)> = self
             .kernels

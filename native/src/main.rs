@@ -7,8 +7,16 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+enum Input {
+    Line(String),
+    Wake,
+    Closed,
+}
 
 fn emit(value: &Value) -> Result<()> {
     let stdout = std::io::stdout();
@@ -30,19 +38,46 @@ fn run() -> Result<()> {
     let converter = PathBuf::from(argument("--converter").context("--converter is required")?);
     let mut backend = engine::Engine::new(python, &converter)?;
     let (send, receive) = mpsc::channel();
+    let pending = Arc::new(AtomicBool::new(false));
+    {
+        let send = send.clone();
+        let pending = pending.clone();
+        // One queued wake covers every event a worker adds before the next poll.
+        kernel::set_wake(move || {
+            if !pending.swap(true, Ordering::SeqCst) {
+                let _ = send.send(Input::Wake);
+            }
+        });
+    }
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else {
                 break;
             };
-            if !line.trim().is_empty() && send.send(line).is_err() {
-                break;
+            if !line.trim().is_empty() && send.send(Input::Line(line)).is_err() {
+                return;
             }
         }
+        let _ = send.send(Input::Closed);
     });
+    // Running cells poll on a fixed tick, which batches their output. Otherwise
+    // the loop sleeps until a request arrives or a kernel queues an event.
+    const TICK: Duration = Duration::from_millis(10);
+    let mut last_poll = Instant::now();
     loop {
-        match receive.recv_timeout(Duration::from_millis(10)) {
-            Ok(line) => {
+        let busy = backend.is_busy();
+        let input = if busy {
+            receive
+                .recv_timeout((last_poll + TICK).saturating_duration_since(Instant::now()))
+                .ok()
+        } else if backend.has_kernels() {
+            receive.recv_timeout(Duration::from_secs(1)).ok()
+        } else {
+            receive.recv().ok()
+        };
+        pending.store(false, Ordering::SeqCst);
+        match input {
+            Some(Input::Line(line)) => {
                 let request: Value = match serde_json::from_str(&line) {
                     Ok(value) => value,
                     Err(error) => {
@@ -81,9 +116,11 @@ fn run() -> Result<()> {
                     }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Some(Input::Closed) => break,
+            Some(Input::Wake) if busy && last_poll.elapsed() < TICK => continue,
+            Some(Input::Wake) | None => {}
         }
+        last_poll = Instant::now();
         if let Err(error) = backend.poll() {
             emit(&json!({"event":"error","message":format!("{error:#}")}))?;
         }
