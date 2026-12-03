@@ -443,8 +443,11 @@ function M.call(name, args, bang)
     local first, last = vim.fn.getpos(first_mark), vim.fn.getpos(last_mark)
     if first[2] == 0 or last[2] == 0 then error("No selection found") end
     local first_text, last_text = vim.fn.getline(first[2]), vim.fn.getline(last[2])
-    local first_col = math.max(0, math.min(first[3], #first_text) - 1)
+    local first_col = math.min(math.max(0, first[3] - 1), #first_text)
     local last_col = math.min(last[3], #last_text)
+    if last_col > 0 and last_col < #last_text then
+      last_col = vim.fn.byteidx(last_text, vim.fn.charidx(last_text, last_col - 1) + 1)
+    end
     if name == "IpynbOperatorfunc" then
       local kind = args[1]
       if kind == "line" then
