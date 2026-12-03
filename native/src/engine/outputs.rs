@@ -1,6 +1,5 @@
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::time::Instant;
 
 use super::{Cell, Engine, text};
@@ -165,33 +164,36 @@ impl Engine {
     }
 
     pub fn events(&mut self) -> Result<Vec<Value>> {
-        let dirty = std::mem::take(&mut self.dirty);
         // Rendering borrows the engine mutably; the cells move out for the pass.
         let cells = std::mem::take(&mut self.cells);
-        let result = self.cell_events(&cells, &dirty);
-        self.cells = cells;
-        if let Err(error) = result {
-            self.dirty = dirty;
-            return Err(error);
+        let mut result = Ok(());
+        while let Some(buf) = self.dirty.pop_first() {
+            if let Err(error) = self.cell_event(&cells, buf) {
+                self.dirty.insert(buf);
+                result = Err(error);
+                break;
+            }
         }
+        self.cells = cells;
+        result?;
         Ok(std::mem::take(&mut self.events))
     }
 
     // Each event names every cell in order and carries only views that changed.
-    fn cell_events(&mut self, cells: &[Cell], dirty: &BTreeSet<u64>) -> Result<()> {
-        for &buf in dirty {
-            let mut order = vec![];
-            let mut views = vec![];
-            for cell in cells.iter().filter(|cell| cell.buf == buf) {
-                order.push(cell.id);
-                if !self.rendered.contains(&cell.id) {
-                    views.push(self.view(cell)?);
-                    self.rendered.insert(cell.id);
-                }
+    fn cell_event(&mut self, cells: &[Cell], buf: u64) -> Result<()> {
+        let mut order = vec![];
+        let mut views = vec![];
+        let mut fresh = vec![];
+        for cell in cells.iter().filter(|cell| cell.buf == buf) {
+            order.push(cell.id);
+            if !self.rendered.contains(&cell.id) {
+                views.push(self.view(cell)?);
+                fresh.push(cell.id);
             }
-            self.events
-                .push(json!({"event":"cells", "buf":buf, "order":order, "cells":views}));
         }
+        self.rendered.extend(fresh);
+        self.events
+            .push(json!({"event":"cells", "buf":buf, "order":order, "cells":views}));
         Ok(())
     }
 }
