@@ -231,7 +231,7 @@ local function refresh(buf, force, cursor_only)
         begin_pos, end_pos = current_positions(cell)
         if positions then positions[cell] = { begin_pos, end_pos } end
       end
-      if begin_pos and end_pos and contains_cursor(buf, position, begin_pos, end_pos) then
+      if begin_pos and end_pos and not cell.data.deleted and contains_cursor(buf, position, begin_pos, end_pos) then
         selected = cell
         break
       end
@@ -527,7 +527,7 @@ function M.current(buf, row, col)
   local position = { line = row, col = col }
   for _, cell in ipairs(state.order) do
     local begin_pos, end_pos = current_positions(cell)
-    if begin_pos and end_pos and contains_cursor(buf, position, begin_pos, end_pos) then
+    if begin_pos and end_pos and not cell.data.deleted and contains_cursor(buf, position, begin_pos, end_pos) then
       return public_cell(cell)
     end
   end

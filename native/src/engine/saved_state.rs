@@ -15,7 +15,7 @@ impl Engine {
             "{:x}",
             md5::compute(lines.iter().map(text).collect::<Vec<_>>().join("\n"))
         );
-        let cells: Vec<Value> = self.cells.iter().filter(|c| c.buf == buf && c.kernel == kernel).map(|cell| {
+        let cells: Vec<Value> = self.cells.iter().filter(|c| c.buf == buf && !c.deleted && c.kernel == kernel).map(|cell| {
             let chunks: Vec<Value> = cell.outputs.iter().map(|output| {
                 let mut extras = output.as_object().cloned().unwrap_or_default();
                 let kind = extras.remove("output_type").unwrap_or(json!("display_data"));
@@ -172,6 +172,7 @@ impl Engine {
                 outputs,
                 status: "done",
                 old: true,
+                deleted: false,
                 clear_next: false,
                 started: None,
                 elapsed: 0.0,

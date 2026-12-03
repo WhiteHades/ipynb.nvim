@@ -185,7 +185,7 @@ return function(state, rich)
   end
 
   function M.show_virtual(cell, force, context)
-    if not state.options.virt_text_output or cell.ui.hidden or (cell.ui.float and valid_win(cell.ui.float.win)) then
+    if not state.options.virt_text_output or cell.ui.hidden or cell.data.deleted or (cell.ui.float and valid_win(cell.ui.float.win)) then
       if context then context.geometry = nil end
       M.clear_virtual(cell)
       return
