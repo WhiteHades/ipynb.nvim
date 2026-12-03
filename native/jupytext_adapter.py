@@ -37,6 +37,35 @@ from jupytext.sync_pairs import write_pair
 _convert_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
 
 
+def _compiled_cell_checks() -> None:
+    """Check each new cell with a compiled schema; nbformat's own check reports any failure."""
+    try:
+        import fastjsonschema
+        from nbformat.v4 import nbbase
+    except ImportError:
+        return
+    schema = json.loads((Path(nbbase.__file__).parent / nbbase.nbformat_schema[(None, None)]).read_text("utf-8"))
+    original = nbbase.validate
+    checks: dict[str, Any] = {}
+
+    def validate(node: Any, ref: str | None = None) -> None:
+        if ref in schema["definitions"]:
+            check = checks.get(ref)
+            if check is None:
+                check = checks[ref] = fastjsonschema.compile({**schema, "$ref": f"#/definitions/{ref}"})
+            try:
+                check(node)
+                return None
+            except fastjsonschema.JsonSchemaException:
+                pass
+        return original(node, ref)
+
+    nbbase.validate = validate
+
+
+_compiled_cell_checks()
+
+
 def _path(value: Any) -> Path:
     if not isinstance(value, str) or not value:
         raise ValueError("notebook path is required")
