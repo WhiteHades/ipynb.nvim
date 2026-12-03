@@ -18,7 +18,7 @@ fn event_sender_disconnects_before_waking_engine() {
     let receive = Mutex::new(receive);
     let sender = EventSender {
         events: Some(events),
-        wake: Some(Arc::new(move || {
+        wake: Some(Arc::new(move |_| {
             assert_eq!(
                 receive.lock().unwrap().try_recv(),
                 Err(TryRecvError::Disconnected)
