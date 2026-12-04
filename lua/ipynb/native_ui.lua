@@ -473,7 +473,7 @@ function M.sync(buf, cells, ids)
     positions[cell] = extmark_position(buf, cell.ui.begin_mark) or normalize_position(cell.data.begin)
   end
   table.sort(order, function(left, right) return position_before(positions[left], positions[right]) end)
-  state.order, state.index = order, nil
+  state.order, state.by_begin = order, nil
   state.header_revision = (state.header_revision or 0) + 1
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
@@ -600,19 +600,18 @@ function M.cell_header(cell)
     status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell) }
 end
 
--- Cells that start on one row sit together in the order; the last one shows that row's header.
+-- Of the cells that start on one row, the one that starts furthest right shows that row's header.
 function M.owns_header(buf, cell, row)
   local state = buffers[buf]
-  if not state.index then
-    state.index = {}
-    for index, item in ipairs(state.order) do state.index[item] = index end
+  if not state.by_begin then
+    state.by_begin = {}
+    for _, item in pairs(state.by_id) do state.by_begin[item.ui.begin_mark] = item end
   end
-  local index = state.index[cell]
-  if not index then return false end
-  for following = index + 1, #state.order do
-    local begin_pos = extmark_position(buf, state.order[following].ui.begin_mark)
-    if not begin_pos or begin_pos.line - 1 ~= row then return true end
-    if current_positions(state.order[following]) then return false end
+  local mine = extmark_position(buf, cell.ui.begin_mark)
+  if not mine then return false end
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, position_ns, { row + 1, 0 }, { row + 1, -1 }, {})) do
+    local other = state.by_begin[mark[1]]
+    if other and other ~= cell and mark[3] >= mine.col and current_positions(other) then return false end
   end
   return true
 end
