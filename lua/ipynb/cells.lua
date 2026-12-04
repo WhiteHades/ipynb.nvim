@@ -5,15 +5,23 @@ local function cache_spans(bufnr, spans, tick, read_lines)
   if not cache[bufnr] then
     cache[bufnr] = {}
     vim.api.nvim_buf_attach(bufnr, false, {
+      on_bytes = function(_, changed_buf, tick, row, col, _, old_rows, old_cols, _, new_rows, new_cols)
+        local state = cache[changed_buf]
+        state.append_row = old_rows == 0 and old_cols == 0 and new_rows == 0 and row or nil
+        state.append_tick, state.append_col, state.append_end = tick, col, col + new_cols
+      end,
       on_lines = function(_, changed_buf, changed_tick, first, last, new_last)
         local state = cache[changed_buf]
         local spans = state.spans
         state.spans = nil
         state.read_lines = nil
+        local appended = state.append_row == first and state.append_tick + 1 == changed_tick
+        state.append_row = nil
         local previous = vim.b[changed_buf].ipynb_code_edit
         vim.b[changed_buf].ipynb_code_edit = nil
         if not spans or changed_tick ~= state.tick + 1 then return end
-        for _, line in ipairs(vim.api.nvim_buf_get_lines(changed_buf, first, new_last, false)) do
+        local lines = vim.api.nvim_buf_get_lines(changed_buf, first, new_last, false)
+        for _, line in ipairs(lines) do
           if line:match("^%s*[`~]") or line:find("<!--", 1, true) or line:find("-->", 1, true)
             or line:match("#region") or line:match("#endregion") then return end
         end
@@ -43,6 +51,18 @@ local function cache_spans(bufnr, spans, tick, read_lines)
             end
             state.spans, state.tick = spans, changed_tick
             return
+          end
+        end
+        local line = lines[1]
+        if last == first + 1 and new_last == last and appended
+          and state.append_end == #line and line:sub(state.append_col + 1):match("^[%w ]+$") then
+          local frontmatter = vim.b[changed_buf].ipynb_frontmatter_end
+          local before = line:sub(1, state.append_col)
+          -- A suffix on plain text keeps the Markdown fence and region markers unchanged.
+          if (frontmatter and first >= frontmatter
+            or not frontmatter and vim.api.nvim_buf_get_lines(changed_buf, 0, 1, false)[1] ~= "---")
+            and (before:match("^%a[%w .,:!?%-]*$") or before:match("^#+ +%a[%w .,:!?%-]*$")) then
+            state.spans, state.tick = spans, changed_tick
           end
         end
       end,
