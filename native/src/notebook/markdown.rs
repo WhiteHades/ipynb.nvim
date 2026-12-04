@@ -1106,8 +1106,9 @@ fn invariant(text: &str) -> String {
         .collect()
 }
 
-/// `map_outputs_to_inputs`.
-fn map_outputs(inputs: &[Value], outputs: &[Value]) -> Vec<Option<usize>> {
+/// `map_outputs_to_inputs`. Its second and third rules scan a Python set, whose order
+/// depends on the interpreter's hash table; a choice between candidates falls back.
+fn map_outputs(inputs: &[Value], outputs: &[Value]) -> R<Vec<Option<usize>>> {
     let kind = |cell: &Value| cell["cell_type"].as_str().unwrap_or("").to_string();
     let source = |cell: &Value| cell["source"].as_str().unwrap_or("").to_string();
     let input_text: Vec<String> = inputs.iter().map(|c| invariant(&source(c))).collect();
@@ -1130,13 +1131,13 @@ fn map_outputs(inputs: &[Value], outputs: &[Value]) -> Vec<Option<usize>> {
         .collect();
     for endswith in [false, true] {
         if unused.is_empty() {
-            return map;
+            return Ok(map);
         }
         for i in 0..inputs.len() {
             if map[i].is_some() {
                 continue;
             }
-            let found = unused.iter().copied().find(|&j| {
+            let mut found = unused.iter().copied().filter(|&j| {
                 kind(&outputs[j]) == kind(&inputs[i]) && {
                     let (reference, test) = (&output_text[j], &input_text[i]);
                     if endswith && !test.is_empty() {
@@ -1146,14 +1147,18 @@ fn map_outputs(inputs: &[Value], outputs: &[Value]) -> Vec<Option<usize>> {
                     }
                 }
             });
-            if let Some(j) = found {
+            let first = found.next();
+            if found.next().is_some() {
+                return Err(unsupported!());
+            }
+            if let Some(j) = first {
                 map[i] = Some(j);
                 unused.remove(&j);
             }
         }
     }
     if unused.is_empty() {
-        return map;
+        return Ok(map);
     }
     let mut previous: isize = -1;
     for i in 0..inputs.len() {
@@ -1171,7 +1176,7 @@ fn map_outputs(inputs: &[Value], outputs: &[Value]) -> Vec<Option<usize>> {
             previous = j as isize;
         }
     }
-    map
+    Ok(map)
 }
 
 fn jupytext_string<'a>(metadata: &'a Value, key: &str) -> R<Option<&'a str>> {
@@ -1209,7 +1214,7 @@ fn combine(inputs: &Value, existing: &Value) -> R<Value> {
     let cell_filter = jupytext_string(&metadata, "cell_metadata_filter")?.map(String::from);
     let inputs_cells = inputs["cells"].as_array().unwrap();
     let outputs = existing["cells"].as_array().ok_or(unsupported!())?;
-    let map = map_outputs(inputs_cells, outputs);
+    let map = map_outputs(inputs_cells, outputs)?;
     let mut cells = Vec::with_capacity(inputs_cells.len());
     for (cell, j) in inputs_cells.iter().zip(map) {
         let Some(j) = j else {
@@ -1505,6 +1510,17 @@ mod tests {
     }
 
     /// Run with IPYNB_DIFF_CORPUS=<file listing .ipynb paths> to compare every request type with jupytext.
+    #[test]
+    fn output_matches_that_depend_on_set_order_fall_back() {
+        let md = |source: &str| json!({"cell_type": "markdown", "source": source});
+        let inputs = [md("x"), md("<hr />")];
+        assert!(map_outputs(&inputs, &[md("a\n<hr />"), md("b\n<hr />")]).is_err());
+        assert_eq!(
+            map_outputs(&inputs, &[md("a\n<hr />"), md("b")]).unwrap(),
+            [None, Some(0)]
+        );
+    }
+
     #[test]
     fn edge_texts_match_jupytext() {
         let Some(python) = python() else { return };
