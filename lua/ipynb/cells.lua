@@ -39,8 +39,6 @@ local function cache_spans(bufnr, spans, tick)
               }
             end
             state.spans, state.tick = spans, changed_tick
-            vim.b[changed_buf].ipynb_code_spans = spans
-            vim.b[changed_buf].ipynb_code_spans_tick = changed_tick
             return
           end
         end
@@ -78,8 +76,16 @@ function M.spans(bufnr)
   return result
 end
 
+function M.cached_executable(bufnr, tick)
+  local state = cache[bufnr]
+  if state and state.spans and state.tick == tick then return state.spans end
+  if vim.b[bufnr].ipynb_code_spans_tick == tick then return vim.b[bufnr].ipynb_code_spans end
+end
+
 function M.executable(bufnr, force)
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  local state = cache[bufnr]
+  if not force and state and state.spans and state.tick == tick then return vim.deepcopy(state.spans) end
   if force or vim.b[bufnr].ipynb_code_spans_tick ~= tick then
     local read = vim.b[bufnr].ipynb_code_spans_read
     vim.b[bufnr].ipynb_code_spans_read = nil

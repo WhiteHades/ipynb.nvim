@@ -93,11 +93,11 @@ return function(state, rich)
     local buffer = state.buffers[cell.buf]
     local tick = vim.api.nvim_buf_get_changedtick(cell.buf)
     local spans
-    if vim.b[cell.buf].ipynb_code_spans_tick == tick then
-      if not buffer.layout_known_spans or buffer.layout_known_tick ~= tick then
-        buffer.layout_known_tick = tick
-        buffer.layout_known_spans = vim.b[cell.buf].ipynb_code_spans
-      end
+    if not buffer.layout_known_spans or buffer.layout_known_tick ~= tick then
+      buffer.layout_known_tick = tick
+      buffer.layout_known_spans = require("ipynb.cells").cached_executable(cell.buf, tick)
+    end
+    if buffer.layout_known_spans then
       spans = buffer.layout_known_spans
     else
       if buffer.layout_tick ~= tick then
