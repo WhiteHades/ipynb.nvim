@@ -86,7 +86,6 @@ end
 local function open_notebook(jupytext, path, bufnr)
   path = vim.fn.fnamemodify(path, ":p")
   if bufnr == 0 then bufnr = vim.api.nvim_get_current_buf() end
-  vim.b[bufnr].ipynb_code_spans_read = nil
   -- :edit! replaces the buffer before the converter replies. Old extmarks
   -- would otherwise collapse onto EOF and be reused for the reloaded cells.
   local ui = package.loaded["ipynb.native_ui"]
@@ -107,11 +106,11 @@ local function open_notebook(jupytext, path, bufnr)
     end)
   end
   if vim.fn.filereadable(path) == 1 then
+    local cells = require("ipynb.cells")
     local tick = vim.api.nvim_buf_get_changedtick(bufnr)
     local spans = require("ipynb.native").request("preview", { buf = bufnr, path = path, lines = lines,
-      spans = require("ipynb.cells").spans(bufnr) })
-    vim.b[bufnr].ipynb_code_spans, vim.b[bufnr].ipynb_code_spans_tick = spans, tick
-    vim.b[bufnr].ipynb_code_spans_read = lines
+      spans = cells.spans(bufnr) })
+    cells.set_preview(bufnr, spans, tick, lines)
   end
   set_filetype(jupytext, path, result.metadata or {}, bufnr)
   vim.api.nvim_set_option_value("modified", false, { buf = bufnr })

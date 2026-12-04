@@ -391,7 +391,7 @@ function M.sync(buf, cells, ids)
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
   end
-  refresh(buf, false)
+  if not vim.b[buf].ipynb_read_incomplete then refresh(buf, false) end
   return true, changed_any, missing, persisted
 end
 
@@ -507,9 +507,10 @@ function M.cell_headers(buf)
       by_row[first.line - 1] = result[#result]
     end
   end
-  if vim.b[buf].ipynb_code_spans_tick == vim.api.nvim_buf_get_changedtick(buf) then
+  local spans = require("ipynb.cells").cached(buf, vim.api.nvim_buf_get_changedtick(buf))
+  if spans then
     result = {}
-    for _, span in ipairs(vim.b[buf].ipynb_code_spans) do
+    for _, span in ipairs(spans) do
       local row = span.begin[1] - 1
       result[#result + 1] = by_row[row] or { row = row, status = "new", group = "IpyNotebookCodeLabel" }
     end

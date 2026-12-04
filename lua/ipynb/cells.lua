@@ -1,7 +1,7 @@
 local M = {}
 local cache = {}
 
-local function cache_spans(bufnr, spans, tick)
+local function cache_spans(bufnr, spans, tick, read_lines)
   if not cache[bufnr] then
     cache[bufnr] = {}
     vim.api.nvim_buf_attach(bufnr, false, {
@@ -9,6 +9,7 @@ local function cache_spans(bufnr, spans, tick)
         local state = cache[changed_buf]
         local spans = state.spans
         state.spans = nil
+        state.read_lines = nil
         local previous = vim.b[changed_buf].ipynb_code_edit
         vim.b[changed_buf].ipynb_code_edit = nil
         if not spans or changed_tick ~= state.tick + 1 then return end
@@ -25,9 +26,11 @@ local function cache_spans(bufnr, spans, tick)
             local line = not state.bodyless[index]
               and vim.api.nvim_buf_get_lines(changed_buf, finish, finish + 1, false)[1] or ""
             span["end"] = { math.max(span.begin[1], finish), #line }
-            for following = index + 1, #spans do
-              spans[following].begin[1] = spans[following].begin[1] + delta
-              spans[following]["end"][1] = spans[following]["end"][1] + delta
+            if delta ~= 0 then
+              for following = index + 1, #spans do
+                spans[following].begin[1] = spans[following].begin[1] + delta
+                spans[following]["end"][1] = spans[following]["end"][1] + delta
+              end
             end
             if last == first + 1 and new_last == last then
               local from_tick = previous and previous.tick == state.tick and previous.row == first
@@ -39,8 +42,6 @@ local function cache_spans(bufnr, spans, tick)
               }
             end
             state.spans, state.tick = spans, changed_tick
-            vim.b[changed_buf].ipynb_code_spans = spans
-            vim.b[changed_buf].ipynb_code_spans_tick = changed_tick
             return
           end
         end
@@ -50,13 +51,24 @@ local function cache_spans(bufnr, spans, tick)
       end,
     })
   end
-  cache[bufnr].spans, cache[bufnr].tick = vim.deepcopy(spans), tick
+  cache[bufnr].spans, cache[bufnr].tick, cache[bufnr].read_lines = spans, tick, read_lines
   cache[bufnr].bodyless = {}
   for index, span in ipairs(spans) do
-    local line = vim.api.nvim_buf_get_lines(bufnr, span["end"][1], span["end"][1] + 1, false)[1] or ""
+    local row = span["end"][1]
+    local line = read_lines and read_lines[row + 1] or vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1] or ""
     cache[bufnr].bodyless[index] = span.begin[1] == span["end"][1] and span["end"][2] == 0
       and line:match("^%s*[`~]") ~= nil
   end
+end
+
+function M.set_preview(buf, spans, tick, lines)
+  cache_spans(buf, spans, tick, lines)
+end
+
+function M.cached(buf, tick)
+  local state = cache[buf]
+  if state and state.tick == tick and state.spans then return state.spans end
+  if vim.b[buf].ipynb_code_spans_tick == tick then return vim.b[buf].ipynb_code_spans end
 end
 
 function M.spans(bufnr)
@@ -80,24 +92,27 @@ end
 
 function M.executable(bufnr, force)
   local tick = vim.api.nvim_buf_get_changedtick(bufnr)
-  if force or vim.b[bufnr].ipynb_code_spans_tick ~= tick then
-    local read = vim.b[bufnr].ipynb_code_spans_read
-    vim.b[bufnr].ipynb_code_spans_read = nil
-    -- BufReadCmd advances changedtick after returning, even when the text is unchanged.
-    if not force and read and vim.deep_equal(read, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) then
-      vim.b[bufnr].ipynb_code_spans_tick = tick
+  local state = cache[bufnr]
+  if not force then
+    local spans = M.cached(bufnr, tick)
+    if spans then
+      if not state or state.spans ~= spans then cache_spans(bufnr, spans, tick) end
+      return spans
     end
-  end
-  if not force and vim.b[bufnr].ipynb_code_spans_tick == tick then
-    local spans = vim.b[bufnr].ipynb_code_spans
-    if not cache[bufnr] or cache[bufnr].tick ~= tick or not cache[bufnr].spans then cache_spans(bufnr, spans, tick) end
-    return spans
+    -- BufReadCmd advances changedtick after returning, even when the text is unchanged.
+    if state and state.read_lines then
+      local read = state.read_lines
+      state.read_lines = nil
+      if vim.deep_equal(read, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) then
+        state.tick = tick
+        return state.spans
+      end
+    end
   end
   local spans = require("ipynb.native").request("code_spans", {
     path = vim.api.nvim_buf_get_name(bufnr), spans = M.spans(bufnr),
     text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n"),
   })
-  vim.b[bufnr].ipynb_code_spans, vim.b[bufnr].ipynb_code_spans_tick = spans, tick
   cache_spans(bufnr, spans, tick)
   return spans
 end
