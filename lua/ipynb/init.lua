@@ -351,11 +351,34 @@ local function otter_injections()
   return text
 end
 
+-- Otter reads only where Python sits, so its Python regions are never parsed into trees.
+local function regions_only(tree)
+  tree.is_valid = function() return true end
+  tree.contains = function(self, range)
+    local row, col = range[1], range[2]
+    for _, region in pairs(self:included_regions()) do
+      for _, r in ipairs(region) do
+        if (row > r[1] or row == r[1] and col >= r[2]) and (row < r[4] or row == r[4] and col <= r[5]) then
+          return true
+        end
+      end
+    end
+    return false
+  end
+end
+
 local function otter_parser(bufnr)
   if otter_parsers[bufnr] then return otter_parsers[bufnr] end
   local text = otter_injections()
   local parser = text and vim.treesitter._create_parser(bufnr, "markdown",
     { injections = { markdown = text, python = "" } }) or vim.treesitter.get_parser(bufnr, "markdown")
+  if text then
+    function parser:add_child(lang)
+      local child = require("vim.treesitter.languagetree").add_child(self, lang)
+      if lang == "python" then regions_only(child) end
+      return child
+    end
+  end
   parser:register_cbs({ on_detach = function() otter_parsers[bufnr] = nil end })
   otter_parsers[bufnr] = parser
   return parser
