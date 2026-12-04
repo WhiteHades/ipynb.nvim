@@ -215,7 +215,29 @@ local function destroy_cell(cell)
   end
 end
 
-local function refresh(buf, force, cursor_only)
+local function track_output_edits(buf, state)
+  vim.api.nvim_buf_attach(buf, false, {
+    on_lines = function(_, _, tick, first, last, new_last)
+      if buffers[buf] ~= state then return true end
+      local edit = state.output_edit
+      if edit == false then return end
+      local previous_tick = edit and edit.tick or state.changedtick
+      if not previous_tick or tick ~= previous_tick + 1
+        or (edit and (first > edit.last or last < edit.first)) then
+        state.output_edit = false
+        return
+      end
+      state.output_edit = {
+        tick = tick,
+        first = edit and math.min(first, edit.first) or first,
+        last = edit and math.max(new_last, edit.last + new_last - last) or new_last,
+      }
+    end,
+    on_reload = function() state.output_edit = false end,
+  })
+end
+
+local function refresh(buf, force, cursor_only, edit_refresh)
   if view.shutting_down then return end
   local state = buffers[buf]
   if not state or not valid_buf(buf) then return end
@@ -260,12 +282,41 @@ local function refresh(buf, force, cursor_only)
     end
     return
   end
+  local info = valid_win(win) and vim.fn.getwininfo(win)[1]
+  local layout = info and table.concat({win, info.width, info.textoff, info.height, view.config_revision}, ":")
+  local spans = require("ipynb.cells").cached(buf, changedtick)
+  local edit = state.output_edit
+  -- A cover prefix can move a block across any number of preceding rows.
+  local partial = edit_refresh and not force and not view.options.cover_empty_lines
+    and layout and layout == state.output_layout and spans and spans == state.output_spans
+    and edit ~= false and (state.changedtick == changedtick or (edit and edit.tick == changedtick))
+  local rows
+  if partial and edit then
+    rows = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, position_ns, 0, -1, {})) do
+      rows[mark[1]] = mark[2]
+    end
+  end
   local context = {}
-  for _, cell in ipairs(state.order) do
-    output.show_virtual(cell, force, context)
+  for index, cell in ipairs(state.order) do
+    local presentation = cell.ui
+    local first, last
+    if rows then
+      first, last = rows[presentation.begin_mark], rows[presentation.end_mark]
+      local following = state.order[index + 1]
+      local next_row = following and rows[following.ui.begin_mark]
+      if last and next_row then last = math.max(last, next_row - 2) end
+    end
+    -- Text extmarks follow shifts outside the edited cell and the adjacent fence row.
+    if not partial or not presentation.end_fence or not presentation.virt_key or presentation.virt_more
+      or (type(cell.data.images) == "table" and #cell.data.images > 0)
+      or (rows and (not first or not last or (first <= edit.last + 1 and last >= edit.first - 1))) then
+      output.show_virtual(cell, force, context)
+    end
     if cell.ui.float and valid_win(cell.ui.float.win) then output.render_float(cell, false) end
   end
   require("ipynb.cell_header").refresh(buf)
+  state.output_edit, state.output_layout, state.output_spans = nil, layout, spans
   state.changedtick = changedtick
 end
 
@@ -293,8 +344,12 @@ function M.sync(buf, cells, ids)
   if view.shutting_down then return false end
   buf = number(buf, vim.api.nvim_get_current_buf())
   if not valid_buf(buf) or type(cells) ~= "table" then return false end
-  local state = buffers[buf] or { by_id = {}, order = {}, selected_id = nil }
-  buffers[buf] = state
+  local state = buffers[buf]
+  if not state then
+    state = { by_id = {}, order = {} }
+    buffers[buf] = state
+    track_output_edits(buf, state)
+  end
   local seen, order, changed_any, missing, persisted = {}, {}, false, false, false
   local entries = cells
   if type(ids) == "table" then
@@ -388,6 +443,7 @@ function M.sync(buf, cells, ids)
   end
   table.sort(order, function(left, right) return position_before(positions[left], positions[right]) end)
   state.order = order
+  state.header_revision = (state.header_revision or 0) + 1
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
   end
@@ -464,6 +520,11 @@ function M.with_positions(buf, callback)
     for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(shadow, position_ns, 0, -1, { details = true })) do
       set_position(buf, { line = mark[2], col = mark[3] }, mark[1], mark[4].right_gravity)
     end
+    local state = buffers[buf]
+    if state then
+      state.output_layout = nil
+      state.header_revision = (state.header_revision or 0) + 1
+    end
     for _, item in ipairs(views) do
       if valid_win(item.win) and vim.api.nvim_win_get_buf(item.win) == buf then
         local cursor = vim.api.nvim_buf_get_extmark_by_id(shadow, view_ns, item.cursor, {})
@@ -495,6 +556,11 @@ function M.cells(buf)
     result[#result + 1] = value
   end
   return result
+end
+
+function M.header_revision(buf)
+  local state = buffers[buf]
+  return state and state.header_revision
 end
 
 function M.cell_headers(buf)
@@ -561,11 +627,11 @@ function M.shutdown()
   for buf in pairs(buffers) do M.clear(buf) end
 end
 
-function M.refresh(buf, cursor_only)
+function M.refresh(buf, cursor_only, edit_refresh)
   if view.shutting_down then return end
   buf = number(buf, vim.api.nvim_get_current_buf())
   if buffers[buf] then
-    refresh(buf, false, cursor_only)
+    refresh(buf, false, cursor_only, edit_refresh)
     return
   end
   for _, state in pairs(buffers) do

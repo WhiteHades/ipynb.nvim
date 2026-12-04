@@ -4,9 +4,11 @@ local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 local pending = false
 -- Header text by extmark id; marks move with the text, so unchanged headers stay put.
 local shown = {}
+local rendered = {}
 
 function M.clear(buf)
   shown[buf] = nil
+  rendered[buf] = nil
   if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1) end
 end
 
@@ -20,6 +22,23 @@ function M.refresh(buf)
     width = width and math.min(width, available) or available
   end
   if not width or width < 20 then return M.clear(buf) end
+  local ui = require("ipynb.native_ui")
+  local animate = vim.g.ipynb_animations ~= false and vim.g.snacks_animate ~= false and #vim.api.nvim_list_uis() > 0
+  local editing = vim.api.nvim_get_current_buf() == buf and vim.api.nvim_get_mode().mode:match("^[iR]")
+  local active = editing and vim.b[buf].ipynb_markdown_active_cell
+  local active_row = active and tonumber(active:match("^(%d+):"))
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  local spans = require("ipynb.cells").cached(buf, tick)
+  local revision = ui.header_revision(buf)
+  local previous = rendered[buf]
+  local edit = vim.b[buf].ipynb_code_edit
+  local same_rows = previous and (previous.tick == tick
+    or (edit and edit.tick == tick and previous.tick >= edit.from_tick))
+  if same_rows and previous.width == width and previous.spans == spans and previous.revision == revision
+    and previous.active_row == active_row and not (previous.running and (animate or previous.animate)) then
+    previous.tick = tick
+    return
+  end
   local texts = shown[buf] or {}
   shown[buf] = texts
   local marks = {}
@@ -31,12 +50,9 @@ function M.refresh(buf)
       marks[mark[2]] = mark[1]
     end
   end
-  local animate = vim.g.ipynb_animations ~= false and vim.g.snacks_animate ~= false and #vim.api.nvim_list_uis() > 0
-  local editing = vim.api.nvim_get_current_buf() == buf and vim.api.nvim_get_mode().mode:match("^[iR]")
-  local active = editing and vim.b[buf].ipynb_markdown_active_cell
-  local active_row = active and tonumber(active:match("^(%d+):"))
-  local busy = false
-  for index, cell in ipairs(require("ipynb.native_ui").cell_headers(buf)) do
+  local busy, running = false, false
+  for index, cell in ipairs(ui.cell_headers(buf)) do
+    running = running or cell.status == "running"
     local row = cell.row
     local fence = row >= 0 and (vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or "") or ""
     if row >= 0 and row ~= active_row and fence:match("^```") then
@@ -71,6 +87,8 @@ function M.refresh(buf)
     vim.api.nvim_buf_del_extmark(buf, namespace, id)
     texts[id] = nil
   end
+  rendered[buf] = { tick = tick, width = width, spans = spans, revision = revision, active_row = active_row,
+    animate = animate, running = running }
   if busy and not pending then
     pending = true
     vim.defer_fn(function()
