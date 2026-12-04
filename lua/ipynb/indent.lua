@@ -23,12 +23,11 @@ function M.python_options(buf)
   return options(buf)
 end
 
-local function python_ranges(buf)
+local function python_range(buf, row, include_end)
   local parser = vim.treesitter.get_parser(buf, "markdown")
   local tree = parser:parse()[1]
   markdown_query = markdown_query or vim.treesitter.query.parse("markdown", "(fenced_code_block) @cell")
-  local ranges = {}
-  for _, node in markdown_query:iter_captures(tree:root(), buf) do
+  for _, node in markdown_query:iter_captures(tree:root(), buf, math.max(0, row - 1), row + 1) do
     local info, content
     for child in node:iter_children() do
       if child:type() == "info_string" then info = vim.treesitter.get_node_text(child, buf)
@@ -38,17 +37,9 @@ local function python_ranges(buf)
     language = language and language:lower()
     if content and language and (language == "py" or language:match("^python%d*$") or language:match("^py%d+$")) then
       local first, _, last = content:range()
-      ranges[#ranges + 1] = { first, last }
+      if row >= first and (row < last or include_end and row == last) then return first, last end
     end
   end
-  return ranges
-end
-
-local function contains(ranges, row)
-  for _, range in ipairs(ranges) do
-    if row >= range[1] and row < range[2] then return true end
-  end
-  return false
 end
 
 -- Python string state per buffer: `stack` holds the open strings at the start of `row`.
@@ -104,10 +95,7 @@ function M.expr()
     scan = nil
   end
   if not scan then
-    local first
-    for _, range in ipairs(python_ranges(buf)) do
-      if range[1] <= row and row <= range[2] then first = range[1] end
-    end
+    local first = python_range(buf, row, true)
     if first then
       scan = { stack = {} }
       for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, first, row, false)) do scan_line(line, scan.stack) end
@@ -128,42 +116,34 @@ function M.attach(buf)
   local group = vim.api.nvim_create_augroup("ipynb_python_indent_" .. buf, { clear = true })
   local markdown_options = options(buf)
   local current_tick = -1
-  local ranges = {}
+  local checked_row, first, last
   local refresh_pending = false
   local using_python = false
   local update
-
-  local function refresh()
-    if not vim.api.nvim_buf_is_valid(buf) then return end
-    local tick = vim.api.nvim_buf_get_changedtick(buf)
-    local edit = vim.b[buf].ipynb_code_edit
-    if not edit or edit.tick ~= tick or current_tick < edit.from_tick then ranges = python_ranges(buf) end
-    current_tick = tick
-  end
 
   local function refresh_later()
     if refresh_pending then return end
     refresh_pending = true
     vim.schedule(function()
       refresh_pending = false
-      if vim.api.nvim_buf_is_valid(buf) then
-        refresh()
-        if vim.api.nvim_get_current_buf() == buf then update() end
-      end
+      if vim.api.nvim_get_current_buf() == buf then update() end
     end)
   end
 
   update = function(event)
     if vim.api.nvim_get_current_buf() ~= buf then return end
-    if current_tick < 0 then refresh() end
     local row = vim.api.nvim_win_get_cursor(0)[1] - 1
-    local stale = current_tick ~= vim.api.nvim_buf_get_changedtick(buf)
-    local in_python = contains(ranges, row)
-    if stale then
-      if not (in_python and event and event.event == "CursorMovedI") then
-        refresh()
-        in_python = contains(ranges, row)
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    local stale = current_tick ~= tick
+    local in_python = first ~= nil and row >= first and row < last
+    if (stale or not in_python and row ~= checked_row)
+      and not (stale and in_python and event and event.event == "CursorMovedI") then
+      local edit = vim.b[buf].ipynb_code_edit
+      if not (stale and in_python and edit and edit.tick == tick and current_tick >= edit.from_tick) then
+        first, last = python_range(buf, row)
+        in_python = first ~= nil
       end
+      current_tick, checked_row = tick, row
     end
     if in_python == using_python then return end
     if in_python then
@@ -203,7 +183,6 @@ function M.attach(buf)
     end,
   })
   vim.b[buf].ipynb_python_indent_attached = true
-  refresh()
   update()
 end
 
