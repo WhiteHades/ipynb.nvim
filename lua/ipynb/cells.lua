@@ -59,9 +59,13 @@ local function cache_spans(bufnr, spans, tick)
   end
 end
 
+-- Any buffer edit replaces the tree, so a tree maps to one list of fences.
+local fences = setmetatable({}, { __mode = "k" })
+
 function M.spans(bufnr)
   local parser = vim.treesitter.get_parser(bufnr, "markdown")
   local tree = parser:parse()[1]
+  if fences[tree] then return vim.deepcopy(fences[tree]) end
   local query = vim.treesitter.query.parse("markdown", "(fenced_code_block) @cell")
   local result = {}
   for _, node in query:iter_captures(tree:root(), bufnr) do
@@ -75,7 +79,8 @@ function M.spans(bufnr)
       result[#result + 1] = { begin = { start, 0 }, ["end"] = { finish, #line } }
     end
   end
-  return result
+  fences[tree] = result
+  return vim.deepcopy(result)
 end
 
 function M.executable(bufnr, force)

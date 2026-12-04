@@ -138,6 +138,11 @@ return function(state)
     return none_api
   end
 
+  -- Rendering through this provider never yields to window events.
+  function M.inert(api)
+    return api == none_api
+  end
+
   function M.image_records(cell, kind)
     cell.ui.images[kind] = cell.ui.images[kind] or {}
     return cell.ui.images[kind]

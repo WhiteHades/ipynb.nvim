@@ -185,6 +185,16 @@ return function(state, rich)
     return 0
   end
 
+  -- Later cells reuse the window size while nothing has resized the window.
+  local function remember_geometry(context, cell, win, info, api, layout)
+    local after_win = source_window(cell.buf)
+    local after = valid_win(after_win) and vim.fn.getwininfo(after_win)[1]
+    if after_win == win and after and after.width == info.width
+      and after.textoff == info.textoff and after.height == info.height then
+      context.geometry = { win = win, info = info, api = api, layout = layout }
+    end
+  end
+
   function M.show_virtual(cell, force, context)
     if not state.options.virt_text_output or cell.ui.hidden or cell.data.deleted or (cell.ui.float and valid_win(cell.ui.float.win)) then
       if context then context.geometry = nil end
@@ -225,18 +235,11 @@ return function(state, rich)
         vim.api.nvim_buf_set_extmark(cell.buf, output_ns, anchor.line, 0,
           { id = cell.ui.virt_mark, virt_lines = cell.ui.virt_lines, strict = false })
       end
-      if context and not geometry then
-        local after_win = source_window(cell.buf)
-        local after = valid_win(after_win) and vim.fn.getwininfo(after_win)[1]
-        if after_win == win and after and after.width == info.width
-          and after.textoff == info.textoff and after.height == info.height then
-          context.geometry = { win = win, info = info, api = api, layout = layout }
-        end
-      end
+      if context and not geometry then remember_geometry(context, cell, win, info, api, layout) end
       return
     end
     -- Provider rendering may process resize or focus events before the next cell.
-    if context then context.geometry = nil end
+    if context and not rich.inert(api) then context.geometry = nil end
     local shape = {
       row = anchor.line,
       padding_top = 1,
@@ -270,6 +273,9 @@ return function(state, rich)
     if #rich.image_records(cell, "virt") > 0 then rich.image_canvas(win, true) end
     if api.refresh then pcall(api.refresh) end
     if cell.ui.mouse_more then install_mouse(cell.buf) end
+    if context and not context.geometry and #rich.image_records(cell, "virt") == 0 then
+      remember_geometry(context, cell, win, info, api, layout)
+    end
   end
 
   local function source_relative_row(win, row)
