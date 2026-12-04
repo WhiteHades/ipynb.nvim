@@ -443,6 +443,7 @@ function M.sync(buf, cells, ids)
   end
   table.sort(order, function(left, right) return position_before(positions[left], positions[right]) end)
   state.order = order
+  state.header_revision = (state.header_revision or 0) + 1
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
   end
@@ -519,7 +520,11 @@ function M.with_positions(buf, callback)
     for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(shadow, position_ns, 0, -1, { details = true })) do
       set_position(buf, { line = mark[2], col = mark[3] }, mark[1], mark[4].right_gravity)
     end
-    if buffers[buf] then buffers[buf].output_layout = nil end
+    local state = buffers[buf]
+    if state then
+      state.output_layout = nil
+      state.header_revision = (state.header_revision or 0) + 1
+    end
     for _, item in ipairs(views) do
       if valid_win(item.win) and vim.api.nvim_win_get_buf(item.win) == buf then
         local cursor = vim.api.nvim_buf_get_extmark_by_id(shadow, view_ns, item.cursor, {})
@@ -551,6 +556,11 @@ function M.cells(buf)
     result[#result + 1] = value
   end
   return result
+end
+
+function M.header_revision(buf)
+  local state = buffers[buf]
+  return state and state.header_revision
 end
 
 function M.cell_headers(buf)
