@@ -312,6 +312,23 @@ end
 
 local pending_otter = {}
 
+-- Otter reads only code fences. Its own parser keeps it from building an inline
+-- Markdown tree for every prose cell, which every keystroke would then update.
+local otter_parsers = {}
+
+local function otter_parser(bufnr)
+  if otter_parsers[bufnr] then return otter_parsers[bufnr] end
+  local parser = vim.treesitter._create_parser(bufnr, "markdown", {
+    injections = {
+      markdown = "(fenced_code_block (info_string (language) @injection.language) (code_fence_content) @injection.content)",
+      python = "",
+    },
+  })
+  parser:register_cbs({ on_detach = function() otter_parsers[bufnr] = nil end })
+  otter_parsers[bufnr] = parser
+  return parser
+end
+
 local function notebook_otter_ready(bufnr)
   local keeper = package.loaded["otter.keeper"]
   local embedded = vim.fn.bufnr(vim.api.nvim_buf_get_name(bufnr) .. ".otter.py")
@@ -326,7 +343,15 @@ local function attach_notebook_otter(bufnr)
     if notebook_otter_ready(bufnr) then
       otter.sync_raft(bufnr)
     else
-      otter.activate({ "python" }, true, true)
+      local get_parser = vim.treesitter.get_parser
+      local parser = otter_parser(bufnr)
+      vim.treesitter.get_parser = function(buf, lang, ...)
+        if buf == bufnr and lang == "markdown" then return parser end
+        return get_parser(buf, lang, ...)
+      end
+      local ok, err = pcall(otter.activate, { "python" }, true, true)
+      vim.treesitter.get_parser = get_parser
+      if not ok then error(err, 0) end
     end
   end)
   require("ipynb.diagnostics").attach(bufnr)
