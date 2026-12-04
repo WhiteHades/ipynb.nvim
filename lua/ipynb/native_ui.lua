@@ -237,6 +237,8 @@ local function track_output_edits(buf, state)
   })
 end
 
+local refresh_cells
+
 local function refresh(buf, force, cursor_only, edit_refresh)
   if view.shutting_down then return end
   local state = buffers[buf]
@@ -320,6 +322,21 @@ local function refresh(buf, force, cursor_only, edit_refresh)
   state.changedtick = changedtick
 end
 
+refresh_cells = function(buf, cells)
+  if view.shutting_down or #cells == 0 then return end
+  local state = buffers[buf]
+  local win = source_window(buf)
+  local info = valid_win(win) and vim.fn.getwininfo(win)[1]
+  local layout = info and table.concat({win, info.width, info.textoff, info.height, view.config_revision}, ":")
+  if layout ~= state.output_layout then return refresh(buf, false) end
+  local context = {}
+  for _, cell in ipairs(cells) do
+    output.show_virtual(cell, false, context)
+    if cell.ui.float and valid_win(cell.ui.float.win) then output.render_float(cell, false) end
+  end
+  require("ipynb.cell_header").update(buf, cells)
+end
+
 function M.configure(opts)
   view.shutting_down = false
   opts = type(opts) == "table" and vim.deepcopy(opts) or {}
@@ -351,6 +368,7 @@ function M.sync(buf, cells, ids)
     track_output_edits(buf, state)
   end
   local seen, order, changed_any, missing, persisted = {}, {}, false, false, false
+  local updated, reordered = {}, false
   local entries = cells
   if type(ids) == "table" then
     local incoming_by_id = {}
@@ -392,6 +410,7 @@ function M.sync(buf, cells, ids)
           and (empty or (end_pos.col == #(ending[1] or "") and closes_fence(ending[2] or "", fence)))
         -- Anchor whole cells to their closing fence so linewise paste after EOF expands them.
         if end_fence and not empty then end_pos = { line = end_pos.line + 1, col = 0 } end
+        reordered = true
         cell = {
           id = incoming.id,
           buf = buf,
@@ -423,6 +442,7 @@ function M.sync(buf, cells, ids)
       end
       if changed then
         changed_any = true
+        updated[#updated + 1] = cell
         cell.revision = cell.revision + 1
         cell.ui.virt_key, cell.ui.float_key = nil, nil
       end
@@ -432,10 +452,16 @@ function M.sync(buf, cells, ids)
 
   for id, cell in pairs(state.by_id) do
     if not seen[id] then
+      reordered = true
       destroy_cell(cell)
       state.by_id[id] = nil
       if state.selected_id == id then state.selected_id = nil end
     end
+  end
+  -- With the same cells and text, the order and every other cell's view still hold.
+  if not reordered and #order == #state.order and state.changedtick == vim.api.nvim_buf_get_changedtick(buf) then
+    if not vim.b[buf].ipynb_read_incomplete then refresh_cells(buf, updated) end
+    return true, changed_any, missing, persisted
   end
   local positions = {}
   for _, cell in ipairs(order) do
@@ -563,14 +589,19 @@ function M.header_revision(buf)
   return state and state.header_revision
 end
 
+function M.cell_header(cell)
+  local first = current_positions(cell)
+  return first and { row = first.line - 1, execution_count = cell.data.execution_count,
+    status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell) }
+end
+
 function M.cell_headers(buf)
   local result, by_row = {}, {}
   for _, cell in ipairs(buffers[buf] and buffers[buf].order or {}) do
-    local first = current_positions(cell)
-    if first then
-      result[#result + 1] = { row = first.line - 1, execution_count = cell.data.execution_count,
-        status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell) }
-      by_row[first.line - 1] = result[#result]
+    local header = M.cell_header(cell)
+    if header then
+      result[#result + 1] = header
+      by_row[header.row] = header
     end
   end
   local spans = require("ipynb.cells").cached(buf, vim.api.nvim_buf_get_changedtick(buf))
