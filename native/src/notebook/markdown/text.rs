@@ -2,7 +2,8 @@
 use super::{R, Unsupported, filter_metadata, unsupported, yaml};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 const JUPYTER_LANGUAGES: &[&str] = &[
     "R",
@@ -133,7 +134,21 @@ static IDENTIFIER: LazyLock<Regex> =
 static METADATA_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_\.@/-]+$").unwrap());
 /// `_MAGIC_FORCE_ESC_RE`; jupytext overwrites the rust and csharp entries with their `noescape` form.
+/// Compiled once per language: notebooks repeat one language across many cells.
 fn force_escape(language: &str) -> Option<Regex> {
+    static COMPILED: LazyLock<Mutex<HashMap<String, Option<Regex>>>> =
+        LazyLock::new(Default::default);
+    let mut compiled = COMPILED.lock().unwrap_or_else(|poison| poison.into_inner());
+    if compiled.len() >= 64 && !compiled.contains_key(language) {
+        compiled.clear();
+    }
+    compiled
+        .entry(language.to_string())
+        .or_insert_with(|| compile_force_escape(language))
+        .clone()
+}
+
+fn compile_force_escape(language: &str) -> Option<Regex> {
     if matches!(language, "octave" | "matlab" | "sas" | "jenner" | "logtalk") {
         return None;
     }
