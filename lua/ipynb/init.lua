@@ -338,7 +338,10 @@ end
 local function notebook_otter_ready(bufnr)
   local keeper = package.loaded["otter.keeper"]
   local embedded = vim.fn.bufnr(vim.api.nvim_buf_get_name(bufnr) .. ".otter.py")
-  return embedded >= 0 and vim.api.nvim_buf_is_loaded(embedded) and keeper and keeper.rafts[bufnr]
+  local raft = keeper and keeper.rafts[bufnr]
+  -- Unloading the notebook detaches its parser, so Otter needs a new one.
+  return embedded >= 0 and vim.api.nvim_buf_is_loaded(embedded) and raft
+    and raft.parser == otter_parsers[bufnr]
 end
 
 local function attach_notebook_otter(bufnr)
@@ -352,8 +355,9 @@ local function attach_notebook_otter(bufnr)
       local get_parser = vim.treesitter.get_parser
       local parser = otter_parser(bufnr)
       vim.treesitter.get_parser = function(buf, lang, ...)
-        if buf == bufnr and lang == "markdown" then return parser end
-        return get_parser(buf, lang, ...)
+        if buf ~= bufnr or lang ~= "markdown" then return get_parser(buf, lang, ...) end
+        vim.treesitter.get_parser = get_parser
+        return parser
       end
       local ok, err = pcall(otter.activate, { "python" }, true, true)
       vim.treesitter.get_parser = get_parser
