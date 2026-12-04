@@ -149,15 +149,8 @@ impl Engine {
             .collect()
     }
 
-    pub(super) fn write_pairs(&mut self, params: &Value) -> Result<Value> {
-        let mut params = params.clone();
-        params["action"] = json!("save");
-        self.jupytext(&params)
-    }
-
-    pub(super) fn jupytext(&mut self, params: &Value) -> Result<Value> {
+    pub(super) fn jupytext(&mut self, params: &Value, action: &str) -> Result<Value> {
         let path = Self::path(params)?.to_owned();
-        let action = params["action"].as_str().unwrap_or("info");
         let buf = params["buf"].as_u64().unwrap_or(0);
         if matches!(action, "sync" | "pair" | "unpair" | "pipe")
             && self

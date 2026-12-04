@@ -120,6 +120,9 @@ fn run() -> Result<()> {
                         }
                     }
                 }
+                if !backend.is_busy() {
+                    release_free_memory();
+                }
             }
             Some(Input::Closed) => break,
             Some(Input::Wake { urgent: false }) if busy && last_poll.elapsed() < TICK => continue,
@@ -137,9 +140,24 @@ fn run() -> Result<()> {
             }
             Err(error) => emit(&json!({"event":"error","message":format!("{error:#}")}))?,
         }
+        if busy && !backend.is_busy() {
+            release_free_memory();
+        }
     }
     Ok(())
 }
+
+/// Returns pages freed by a large request to the system once the reply is sent.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_free_memory() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe { malloc_trim(0) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_free_memory() {}
 
 fn main() {
     if let Err(error) = run() {

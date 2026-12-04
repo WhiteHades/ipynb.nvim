@@ -136,7 +136,7 @@ impl Engine {
     }
 
     pub(super) fn write(&mut self, params: &Value) -> Result<Value> {
-        self.write_pairs(params)
+        self.jupytext(params, "save")
     }
 
     pub(super) fn current_notebook(&mut self, params: &Value) -> Result<Value> {
@@ -151,23 +151,6 @@ impl Engine {
         } else {
             None
         };
-        let identities: Vec<Value> = existing
-            .as_ref()
-            .and_then(|nb| nb["cells"].as_array())
-            .into_iter()
-            .flatten()
-            .filter(|cell| cell["cell_type"] == "code")
-            .map(|cell| {
-                Value::Object(
-                    cell.as_object()
-                        .unwrap()
-                        .iter()
-                        .filter(|(key, _)| !matches!(key.as_str(), "outputs" | "execution_count"))
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
-                )
-            })
-            .collect();
         let buffer = text(&params["text"]);
         let buf = params["buf"].as_u64().unwrap_or(0);
         let starts: Vec<_> = self
@@ -203,11 +186,15 @@ impl Engine {
                 );
             }
         }
-        let mut notebook = self.converter.call(&json!({"op":"convert","text":buffer,
-            "existing":existing,"path":path,"identities":bindings}))?;
+        // The request owns the existing notebook, so saving holds one copy of it.
+        let mut request = json!({"op":"convert","path":path});
+        request["text"] = Value::String(buffer);
+        request["existing"] = existing.unwrap_or_default();
+        request["identities"] = Value::Object(bindings);
+        let mut notebook = self.converter.call(&request)?;
         self.preserve_cell_identity(
             &mut notebook,
-            &identities,
+            &request["existing"],
             params["buf"].as_u64().unwrap_or(0),
             &params["normalized"],
         )?;
@@ -302,7 +289,12 @@ impl Engine {
         Ok(json!({"mtime":before}))
     }
 
-    pub(super) fn import(&mut self, params: &Value) -> Result<Vec<Value>> {
+    pub(super) fn import(
+        &mut self,
+        params: &Value,
+        preview: bool,
+        reset: bool,
+    ) -> Result<Vec<Value>> {
         let path = Self::path(params)?;
         let (notebook, read_digest) = if params["notebook"].is_object() {
             (params["notebook"].clone(), None)
@@ -322,7 +314,7 @@ impl Engine {
         let kernel = if self
             .attached
             .get(&buf)
-            .is_some_and(|ids| !ids.is_empty() && (params["preview"] != true || ids.len() == 1))
+            .is_some_and(|ids| !ids.is_empty() && (!preview || ids.len() == 1))
         {
             self.selected_kernel(params)?
         } else {
@@ -351,7 +343,7 @@ impl Engine {
                 .collect();
             let buffer = lines.join("\n");
             // Only an untouched read can reuse its verified cell ordering.
-            let initial = (params["preview"] == true
+            let initial = (preview
                 && read_digest == Some(Sha256::digest(buffer.as_bytes()).into()))
             .then(|| initial_positions(&notebook, &lines, spans))
             .flatten();
@@ -377,7 +369,7 @@ impl Engine {
         }
         let mut offset = 0;
         let mut ordinal = 0;
-        if params["reset"] == true {
+        if reset {
             if self
                 .cells
                 .iter()
