@@ -103,11 +103,22 @@ local function source_text(buf, begin_pos, end_pos)
   return table.concat(lines, "\n")
 end
 
-local function current_positions(cell)
+-- A whole cell whose opening fence no longer sits above its anchor was deleted.
+local function deleted(cell, begin_pos)
+  if not cell.ui.end_fence then return false end
+  if begin_pos.line == 0 or begin_pos.line >= vim.api.nvim_buf_line_count(cell.buf) then return true end
+  local opening = vim.api.nvim_buf_get_lines(cell.buf, begin_pos.line - 1, begin_pos.line, false)[1]
+  return opening:match("^```+%s*[%w_+-]+") == nil
+end
+
+local function current_positions(cell, include_deleted)
   local begin_pos = extmark_position(cell.buf, cell.ui.begin_mark)
   local end_pos = extmark_position(cell.buf, cell.ui.end_mark)
   if not begin_pos or not end_pos then return nil end
   if cell.ui.end_fence then
+    -- Undo moves the anchors back before the next engine request.
+    if not include_deleted and (cell.data.deleted or end_pos.line <= begin_pos.line)
+      and deleted(cell, begin_pos) then return nil end
     if end_pos.line <= begin_pos.line then return begin_pos, begin_pos end
     end_pos.line = end_pos.line - 1
     end_pos.col = #(vim.api.nvim_buf_get_lines(cell.buf, end_pos.line, end_pos.line + 1, false)[1] or "")
@@ -124,6 +135,7 @@ local function public_cell(cell)
   local value = vim.deepcopy(cell.data)
   local begin_pos, end_pos = current_positions(cell)
   if begin_pos and end_pos then
+    value.deleted = false
     value.begin, value["end"] = array_position(begin_pos), array_position(end_pos)
     value.source = source_text(cell.buf, begin_pos, end_pos)
   end
@@ -231,7 +243,7 @@ local function refresh(buf, force, cursor_only)
         begin_pos, end_pos = current_positions(cell)
         if positions then positions[cell] = { begin_pos, end_pos } end
       end
-      if begin_pos and end_pos and not cell.data.deleted and contains_cursor(buf, position, begin_pos, end_pos) then
+      if begin_pos and end_pos and contains_cursor(buf, position, begin_pos, end_pos) then
         selected = cell
         break
       end
@@ -383,21 +395,13 @@ function M.sync(buf, cells, ids)
   return true, changed_any, missing, persisted
 end
 
--- A whole cell whose opening fence no longer sits above its anchor was deleted.
-local function deleted(cell, begin_pos)
-  if not cell.ui.end_fence then return false end
-  if begin_pos.line == 0 or begin_pos.line >= vim.api.nvim_buf_line_count(cell.buf) then return true end
-  local opening = vim.api.nvim_buf_get_lines(cell.buf, begin_pos.line - 1, begin_pos.line, false)[1]
-  return opening:match("^```+%s*[%w_+-]+") == nil
-end
-
 function M.positions(buf)
   buf = number(buf, vim.api.nvim_get_current_buf())
   local state = buffers[buf]
   if not state or not valid_buf(buf) then return {} end
   local result = {}
   for _, cell in ipairs(state.order) do
-    local begin_pos, end_pos = current_positions(cell)
+    local begin_pos, end_pos = current_positions(cell, true)
     if begin_pos and deleted(cell, begin_pos) then
       result[#result + 1] = { id = cell.id, deleted = true }
     elseif begin_pos and end_pos then
@@ -528,7 +532,7 @@ function M.current(buf, row, col)
   local position = { line = row, col = col }
   for _, cell in ipairs(state.order) do
     local begin_pos, end_pos = current_positions(cell)
-    if begin_pos and end_pos and not cell.data.deleted and contains_cursor(buf, position, begin_pos, end_pos) then
+    if begin_pos and end_pos and contains_cursor(buf, position, begin_pos, end_pos) then
       return public_cell(cell)
     end
   end

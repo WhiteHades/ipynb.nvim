@@ -186,13 +186,17 @@ return function(state, rich)
   end
 
   function M.show_virtual(cell, force, context)
-    if not state.options.virt_text_output or cell.ui.hidden or cell.data.deleted or (cell.ui.float and valid_win(cell.ui.float.win)) then
+    if not state.options.virt_text_output or cell.ui.hidden or (cell.ui.float and valid_win(cell.ui.float.win)) then
       if context then context.geometry = nil end
       M.clear_virtual(cell)
       return
     end
     local end_pos = output_end(cell)
-    if not end_pos then return end
+    if not end_pos then
+      if context then context.geometry = nil end
+      M.clear_virtual(cell)
+      return
+    end
     local geometry = context and context.geometry
     if geometry and not valid_win(geometry.win) then
       context.geometry, geometry = nil, nil
@@ -333,7 +337,10 @@ return function(state, rich)
 
   function M.render_float(cell, focus, reveal)
     local end_pos = output_end(cell)
-    if not end_pos then return false end
+    if not end_pos then
+      M.close_float(cell, true)
+      return false
+    end
     local float = cell.ui.float
     local source = float and float.source_win or source_window(cell.buf)
     if not valid_win(source) or vim.api.nvim_win_get_buf(source) ~= cell.buf then return false end
