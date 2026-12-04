@@ -179,7 +179,11 @@ impl Engine {
                 let ids: Vec<u64> = if let Some(id) = params["cell"].as_u64() {
                     vec![id]
                 } else {
-                    let mut cells: Vec<_> = self.cells.iter().filter(|c| c.buf == buf).collect();
+                    let mut cells: Vec<_> = self
+                        .cells
+                        .iter()
+                        .filter(|c| c.buf == buf && !c.deleted)
+                        .collect();
                     cells.sort_by_key(|c| c.begin);
                     cells.iter().map(|c| c.id).collect()
                 };

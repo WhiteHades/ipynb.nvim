@@ -498,8 +498,13 @@ function M.call(name, args, bang)
   if name == "IpynbReevaluateAll" or name == "IpynbReevaluateCell" then
     local p = context()
     if name == "IpynbReevaluateCell" then local cell = current(); p.cell = cell.id end
+    local deleted = {}
+    for _, position in ipairs(p.positions) do
+      if position.deleted then deleted[position.id] = true end
+    end
     for _, cell in ipairs(ui().cells(p.buf)) do
-      if (not p.cell or cell.id == p.cell) and type(cell.kernel) == "string" and cell.kernel:sub(1, 6) == "saved:" then
+      if (not p.cell or cell.id == p.cell) and not deleted[cell.id]
+        and type(cell.kernel) == "string" and cell.kernel:sub(1, 6) == "saved:" then
         return kernel(p,args[1],function(value) return M.request("reevaluate",value) end)
       end
     end
