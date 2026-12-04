@@ -180,7 +180,7 @@ return function(state, rich)
       if not covered then return offset end
       line, offset = line - 1, offset - 1
     end
-    return 0
+    return offset
   end
 
   function M.show_virtual(cell, force, context)
