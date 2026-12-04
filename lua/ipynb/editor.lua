@@ -38,6 +38,16 @@ local function stateful_hooks(buf)
   return false
 end
 
+-- True when a write of this cell buffer could run any save hook besides the notebook's own.
+local function write_hooks(buf)
+  for _, hook in ipairs(vim.api.nvim_get_autocmds({ event = "BufWritePre" })) do
+    if hook.buffer == buf or not hook.buflocal and not (hook.group_name == "ipynb" and hook.pattern == "*.ipynb") then
+      return true
+    end
+  end
+  return false
+end
+
 function M.format(buf)
   local spans = require("ipynb.cells").executable(buf)
   local raft = require("otter.keeper").rafts[buf]
@@ -64,15 +74,17 @@ function M.format(buf)
           context.win = hidden_window(context.buf)
         end
         local scratch = context.buf
-        local formatted = vim.api.nvim_win_call(context.win, function()
+        -- With no save hook to run, every later cell would come back unchanged.
+        local formatted = context.idle and original or vim.api.nvim_win_call(context.win, function()
           local name = vim.api.nvim_buf_get_name(buf) .. ".cell-" .. index .. "." .. extension
           vim.api.nvim_buf_set_name(scratch, name)
           vim.api.nvim_buf_set_lines(scratch, 0, -1, false, original)
           vim.api.nvim_win_set_cursor(context.win, { 1, 0 })
-          local filetype = vim.filetype.match({ filename = name }) or language
           if fresh then
+            context.filetype = vim.filetype.match({ filename = name }) or language
             vim.bo[scratch].buftype = ""
           end
+          local filetype = context.filetype
           if vim.bo[scratch].filetype ~= filetype then vim.bo[scratch].filetype = filetype end
           if fresh then
             vim.b[scratch].autoformat = vim.b[buf].autoformat
@@ -95,6 +107,7 @@ function M.format(buf)
             and not stateful_hooks(scratch)
             and #vim.lsp.get_clients({ bufnr = scratch }) == 0
             and vim.deep_equal(variables, after)
+          context.idle = context.reusable and not write_hooks(scratch)
           return vim.api.nvim_buf_get_lines(scratch, 0, -1, false)
         end)
         if #original == 0 and #formatted == 1 and formatted[1] == "" then formatted = {} end
@@ -121,10 +134,11 @@ function M.format(buf)
 end
 
 function M.lint(buf)
+  local lint = package.loaded.lint
+  if not lint then return end
   require("otter").sync_raft(buf)
   local raft = require("otter.keeper").rafts[buf]
-  local lint = package.loaded.lint
-  if not raft or not lint then return end
+  if not raft then return end
   local on_disk = OtterConfig.buffers.write_to_disk
   for _, embedded in pairs(raft.buffers) do
     hidden_buffer_call(embedded, function()
