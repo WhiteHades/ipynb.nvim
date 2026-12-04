@@ -363,6 +363,10 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
     }
 }
 
+fn jupytext(engine: &mut Engine, params: &Value) -> Result<Value> {
+    engine.jupytext(params, params["action"].as_str().unwrap_or("info"))
+}
+
 fn save_engine() -> Result<Engine> {
     Engine::new(
         std::env::var("IPYNB_TEST_PYTHON").unwrap_or_else(|_| "python3".into()),
@@ -406,8 +410,12 @@ fn misplaced_jupytext_markdown_recovers_without_losing_source() -> Result<()> {
     assert_eq!(text(&notebook["cells"][1]["source"]), "print(42)");
     let lines: Vec<_> = recovered["text"].as_str().unwrap().split('\n').collect();
     let row = lines.iter().position(|line| *line == "```python").unwrap() + 1;
-    engine.import(&json!({"path":path,"buf":1,"preview":true,"lines":lines,
-        "spans":[{"begin":[row,0],"end":[row,lines[row].len()]}]}))?;
+    engine.import(
+        &json!({"path":path,"buf":1,"lines":lines,
+        "spans":[{"begin":[row,0],"end":[row,lines[row].len()]}]}),
+        true,
+        false,
+    )?;
     assert_eq!(engine.cells.len(), 1);
     engine.write(&json!({"path":path,"buf":1,"text":recovered["text"],
         "mtime":notebook::file_mtime(&path)?}))?;
@@ -449,18 +457,18 @@ fn initial_preview_reuses_verified_conversion_without_guessing_spans() -> Result
     assert_eq!(spans.len(), 4);
     engine.converter = Converter::new("/missing/ipynb/python", Path::new("unused"));
     let params = json!({"path":path,"buf":1,"preview":true,"lines":lines,"spans":spans});
-    engine.import(&params)?;
+    engine.import(&params, true, false)?;
     assert_eq!(engine.cells.len(), 3);
     assert_eq!(text(&engine.cells[0].outputs[0]["text"]), "one\n");
     assert_eq!(text(&engine.cells[2].outputs[0]["text"]), "two\n");
     // Once consumed, or if the buffer changed, use Jupytext's full span resolution.
-    assert!(engine.import(&params).is_err());
+    assert!(engine.import(&params, true, false).is_err());
     let mut engine = save_engine()?;
     engine.read(&json!({"path":path,"template":""}))?;
     engine.converter = Converter::new("/missing/ipynb/python", Path::new("unused"));
     let mut changed = params.clone();
     changed["lines"][0] = json!("changed");
-    assert!(engine.import(&changed).is_err());
+    assert!(engine.import(&changed, true, false).is_err());
     assert_eq!(std::fs::read(&path)?, original);
     Ok(())
 }
@@ -637,7 +645,7 @@ fn jupytext_config_pair_sync_and_export_keep_outputs_and_reject_conflicts() -> R
     assert_eq!(std::fs::read_to_string(&script)?, external);
     params["action"] = json!("sync");
     params["source"] = json!(script);
-    let synced = engine.jupytext(&params)?;
+    let synced = jupytext(&mut engine, &params)?;
     assert!(text(&synced["text"]).contains("Edited outside Neovim"));
     let notebook = notebook::read_json(&path)?;
     assert_eq!(notebook["metadata"]["custom"], "keep");
@@ -663,8 +671,7 @@ fn jupytext_config_pair_sync_and_export_keep_outputs_and_reject_conflicts() -> R
     std::fs::write(&script, &incompatible)?;
     let before_sync = std::fs::read(&path)?;
     assert!(
-        engine
-            .jupytext(&params)
+        jupytext(&mut engine, &params)
             .unwrap_err()
             .to_string()
             .contains("JupytextFormatError")
@@ -672,12 +679,12 @@ fn jupytext_config_pair_sync_and_export_keep_outputs_and_reject_conflicts() -> R
     assert_eq!(std::fs::read(&path)?, before_sync);
     assert_eq!(std::fs::read_to_string(&script)?, incompatible);
     std::fs::write(&script, compatible)?;
-    let restored = engine.jupytext(&params)?;
+    let restored = jupytext(&mut engine, &params)?;
     params["text"] = restored["text"].clone();
     params["mtime"] = restored["mtime"].clone();
 
     params["action"] = json!("info");
-    let info = engine.jupytext(&params)?;
+    let info = jupytext(&mut engine, &params)?;
     assert!(
         info["formats"]
             .as_array()
@@ -690,24 +697,24 @@ fn jupytext_config_pair_sync_and_export_keep_outputs_and_reject_conflicts() -> R
     params["action"] = json!("export");
     params["fmt"] = json!("md:markdown");
     params["target"] = json!(target);
-    engine.jupytext(&params)?;
+    jupytext(&mut engine, &params)?;
     let exported = std::fs::read(&target)?;
-    assert!(engine.jupytext(&params).is_err());
+    assert!(jupytext(&mut engine, &params).is_err());
     assert_eq!(std::fs::read(&target)?, exported);
 
     params["action"] = json!("check");
     params["command"] = json!("true");
-    engine.jupytext(&params)?;
+    jupytext(&mut engine, &params)?;
     params["action"] = json!("pipe");
     params["command"] = json!("cat");
-    let proposed = engine.jupytext(&params)?;
+    let proposed = jupytext(&mut engine, &params)?;
     assert!(text(&proposed["text"]).contains("Edited outside Neovim"));
     assert!(proposed["writes"].as_array().unwrap().is_empty());
     params["command"] = json!("false");
-    assert!(engine.jupytext(&params).is_err());
+    assert!(jupytext(&mut engine, &params).is_err());
 
     params["action"] = json!("unpair");
-    let unpaired = engine.jupytext(&params)?;
+    let unpaired = jupytext(&mut engine, &params)?;
     assert_eq!(
         notebook::read_json(&path)?["metadata"]["jupytext"]["formats"],
         "ipynb"
@@ -823,8 +830,7 @@ fn opening_optional_pairs_does_not_run_external_converters() -> Result<()> {
             .is_some_and(|text| text.starts_with("---\n"))
     );
     assert!(!marker.exists());
-    let info =
-        engine.jupytext(&json!({"action":"info","path":path,"buf":1,"text":read["text"]}))?;
+    let info = engine.jupytext(&json!({"path":path,"buf":1,"text":read["text"]}), "info")?;
     assert!(info["formats"].as_array().is_some_and(|formats| {
         formats
             .iter()
@@ -1124,7 +1130,7 @@ fn save_outputs_preserve_identity_and_reject_ambiguous_or_stale_files() -> Resul
             .enumerate()
             .map(|(index, source)| json!({"begin":[1+index*4,0],"end":[1+index*4,source.len()]}))
             .collect();
-        engine.import(&json!({"buf":1,"path":path,"lines":buffer.split('\n').collect::<Vec<_>>(),"spans":spans}))?;
+        engine.import(&json!({"buf":1,"path":path,"lines":buffer.split('\n').collect::<Vec<_>>(),"spans":spans}), false, false)?;
         let edited = buffer.replacen(&format!("{value}\n"), "", 1);
         for (index, cell) in engine.cells.iter_mut().enumerate() {
             let row = 1 + index * 4 - usize::from(index > target);
@@ -1235,7 +1241,7 @@ fn save_outputs_preserve_identity_and_reject_ambiguous_or_stale_files() -> Resul
         assert!(error.to_string().contains("Ambiguous"));
         assert_eq!(notebook, original);
         let originals =
-            vec![json!({"id":"old","cell_type":"code","source":"print(1)","metadata":{}})];
+            json!({"cells":[{"id":"old","cell_type":"code","source":"print(1)","metadata":{}}]});
         let mut converted = json!({"cells":[
         {"id":"new-a","cell_type":"code","source":"print(1) # new","metadata":{}},
         {"id":"new-b","cell_type":"code","source":"print(1) # new","metadata":{}}]});
@@ -1284,7 +1290,7 @@ fn save_outputs_preserve_identity_and_reject_ambiguous_or_stale_files() -> Resul
         let spans = json!([
         {"begin":[3,0],"end":[3,8]}, {"begin":[7,0],"end":[7,0]},
         {"begin":[11,0],"end":[11,8]}]);
-        engine.import(&json!({"buf":1,"path":path,"lines":buffer.split('\n').collect::<Vec<_>>(),"spans":spans}))?;
+        engine.import(&json!({"buf":1,"path":path,"lines":buffer.split('\n').collect::<Vec<_>>(),"spans":spans}), false, false)?;
         assert!(engine.kernels.is_empty());
         assert!(engine.attached.is_empty());
         assert_eq!(engine.cells.len(), 3);
@@ -1298,7 +1304,7 @@ fn save_outputs_preserve_identity_and_reject_ambiguous_or_stale_files() -> Resul
         }
         let mut edited = save_engine()?;
         let changed = buffer.replacen("```python\nprint(1)", "```python\nprint(2)", 1);
-        edited.import(&json!({"buf":1,"path":path,"lines":changed.split('\n').collect::<Vec<_>>(),"spans":spans}))?;
+        edited.import(&json!({"buf":1,"path":path,"lines":changed.split('\n').collect::<Vec<_>>(),"spans":spans}), false, false)?;
         assert_eq!(edited.cells.len(), 2);
         assert_eq!(edited.cells[0].begin, [7, 0]);
         assert_eq!(edited.cells[1].begin, [11, 0]);

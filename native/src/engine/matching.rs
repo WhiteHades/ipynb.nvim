@@ -187,7 +187,7 @@ impl Engine {
     pub(super) fn preserve_cell_identity(
         &self,
         notebook: &mut Value,
-        originals: &[Value],
+        existing: &Value,
         buf: u64,
         normalized: &Value,
     ) -> Result<()> {
@@ -199,6 +199,12 @@ impl Engine {
         let nb_cells = notebook["cells"]
             .as_array_mut()
             .context("Notebook cells must be an array")?;
+        let originals: Vec<&Value> = existing["cells"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|cell| cell["cell_type"] == "code")
+            .collect();
         let original_ids: BTreeSet<_> = originals
             .iter()
             .filter_map(|cell| cell["id"].as_str())
@@ -220,7 +226,10 @@ impl Engine {
             })
             .map(|cell| text(&cell["source"]))
             .collect();
-        let mut compared = originals.to_vec();
+        let mut compared: Vec<Value> = originals
+            .iter()
+            .map(|cell| without_outputs(cell))
+            .collect::<Result<_>>()?;
         compared.extend(
             nb_cells
                 .iter()
@@ -253,7 +262,7 @@ impl Engine {
                     continue;
                 }
                 let mut candidates = Vec::new();
-                for previous in originals {
+                for &previous in &originals {
                     if previous["id"].as_str().is_some_and(|id| !used.contains(id))
                         && equal(&source, &text(&previous["source"]))?
                     {
@@ -292,6 +301,8 @@ impl Engine {
                     for (key, value) in previous
                         .as_object()
                         .context("Notebook cell must be an object")?
+                        .iter()
+                        .filter(|(key, _)| !matches!(key.as_str(), "outputs" | "execution_count"))
                     {
                         nb.as_object_mut()
                             .unwrap()
@@ -304,4 +315,15 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+fn without_outputs(cell: &Value) -> Result<Value> {
+    Ok(Value::Object(
+        cell.as_object()
+            .context("Notebook cell must be an object")?
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "outputs" | "execution_count"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
 }

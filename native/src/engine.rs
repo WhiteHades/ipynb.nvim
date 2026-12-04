@@ -254,15 +254,10 @@ impl Engine {
             }
             "read" => self.read(params),
             "write" => self.write(params),
-            "jupytext" => self.jupytext(params),
-            "preview" => {
-                let mut params = params.clone();
-                params["preview"] = json!(true);
-                params["reset"] = json!(true);
-                Ok(json!(self.import(&params)?))
-            }
+            "jupytext" => self.jupytext(params, params["action"].as_str().unwrap_or("info")),
+            "preview" => Ok(json!(self.import(params, true, true)?)),
             "import" => {
-                self.import(params)?;
+                self.import(params, params["preview"] == true, params["reset"] == true)?;
                 Ok(Value::Null)
             }
             "export" => self.export(params),
