@@ -682,7 +682,7 @@ impl<'a> Reader<'a> {
                 kind = Kind::Markdown;
                 self.explicit_eoc = false;
                 end += 1;
-                content = lines[..end].to_vec();
+                content = lines[..end.min(lines.len())].to_vec();
             }
         }
         if next + 1 < lines.len() && blank(lines[next]) && !blank(lines[next + 1]) {

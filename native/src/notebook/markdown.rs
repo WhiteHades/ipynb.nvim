@@ -101,18 +101,32 @@ impl Fast {
 
     /// The result Python would return, or `None` when Python must answer.
     pub(crate) fn handle(&mut self, request: &Value) -> Option<Value> {
-        match request["op"].as_str()? {
+        let op = request["op"].as_str()?;
+        let mut answer = || match op {
             "read" => self.read(request),
             "convert" => self.convert(request),
-            "jupytext_action" => self.save(request),
-            _ => return None,
+            _ => self.save(request),
+        };
+        if !matches!(op, "read" | "convert" | "jupytext_action") {
+            return None;
         }
-        .inspect_err(|reason| {
-            if cfg!(test) {
-                eprintln!("fallback {} at {}", request["op"], reason.0);
-            }
-        })
-        .ok()
+        let answer = if cfg!(test) {
+            answer()
+        } else {
+            // A defect here must cost only speed: Python answers instead.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(answer))
+                .unwrap_or_else(|_| Err(unsupported!()))
+        };
+        if answer.is_err() {
+            self.ids = None;
+        }
+        answer
+            .inspect_err(|reason| {
+                if cfg!(test) {
+                    eprintln!("fallback {} at {}", request["op"], reason.0);
+                }
+            })
+            .ok()
     }
 
     fn read(&self, request: &Value) -> R<Value> {
@@ -1491,6 +1505,42 @@ mod tests {
     }
 
     /// Run with IPYNB_DIFF_CORPUS=<file listing .ipynb paths> to compare every request type with jupytext.
+    #[test]
+    fn edge_texts_match_jupytext() {
+        let Some(python) = python() else { return };
+        let mut fast = Fast::detect(&python).expect("verified jupytext");
+        let mut reference = reference(&python);
+        let mut tally = Tally {
+            compared: 0,
+            fallback: 0,
+            mismatches: Vec::new(),
+        };
+        for text in [
+            "``` key=1\nprint(1)",
+            "```key=1\nprint(1)\n",
+            "``` {\"key\": 1}\nx",
+            "```python\nx",
+            "```\nx",
+            "text\n\n```",
+            "```python .noeval\nx",
+            "```python .noeval\nx\n```\n\nmore",
+        ] {
+            let request = json!({"op": "convert", "text": text, "existing": null, "path": null});
+            tally.check(
+                text,
+                fast.handle(&request),
+                &mut reference,
+                &request,
+                &BTreeSet::new(),
+            );
+        }
+        for mismatch in &tally.mismatches {
+            eprintln!("{mismatch}");
+        }
+        assert!(tally.mismatches.is_empty());
+        eprintln!("compared {} fallback {}", tally.compared, tally.fallback);
+    }
+
     #[test]
     #[ignore]
     fn matches_jupytext_over_a_corpus() {
