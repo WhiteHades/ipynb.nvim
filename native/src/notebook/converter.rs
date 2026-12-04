@@ -1,4 +1,5 @@
 //! Jupytext and optional renderers are started only when a caller needs them.
+use super::markdown::Fast;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -19,6 +20,7 @@ pub struct Converter {
     python: String,
     script: PathBuf,
     process: Option<Process>,
+    markdown: Option<Option<Fast>>,
 }
 
 struct Process {
@@ -35,11 +37,33 @@ impl Converter {
             python: python.into(),
             script: script.into(),
             process: None,
+            markdown: None,
         }
     }
 
     pub fn call(&mut self, request: &Value) -> Result<Value> {
+        if let Some(result) = self.markdown().and_then(|fast| fast.handle(request)) {
+            return Ok(result);
+        }
         self.call_with_timeout(request, Duration::from_secs(20))
+    }
+
+    fn markdown(&mut self) -> Option<&mut Fast> {
+        let python = &self.python;
+        self.markdown
+            .get_or_insert_with(|| Fast::detect(python))
+            .as_mut()
+    }
+
+    #[cfg(test)]
+    pub fn without_markdown(mut self) -> Self {
+        self.markdown = Some(None);
+        self
+    }
+
+    /// Ordinary notebooks open and save without Python when the helper's jupytext is verified.
+    pub fn serves_markdown(&mut self) -> bool {
+        self.markdown().is_some()
     }
 
     pub fn warmup(&mut self) -> Result<()> {

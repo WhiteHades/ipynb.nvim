@@ -101,7 +101,9 @@ impl Engine {
         let buf = params["buf"].as_u64().unwrap_or(0);
         match method {
             "warmup" => {
-                self.converter.warmup()?;
+                if !self.converter.serves_markdown() {
+                    self.converter.warmup()?;
+                }
                 Ok(Value::Null)
             }
             "configure" => {
