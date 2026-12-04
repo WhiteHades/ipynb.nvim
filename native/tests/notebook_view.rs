@@ -543,6 +543,10 @@ local ok, err = xpcall(function()
   vim.cmd('edit relative.ipynb')
   local saved_buf = vim.api.nvim_get_current_buf()
   local keeper = require('otter.keeper')
+  assert(vim.wait(1000, function()
+    local current = keeper.rafts[saved_buf]
+    return current and current.ipynb_diagnostics_attached
+  end, 5), 'notebook diagnostics did not attach')
   local raft = assert(keeper.rafts[saved_buf])
   local embedded = raft.buffers.python
   local namespace = assert(raft.diagnostics_namespaces[embedded])
