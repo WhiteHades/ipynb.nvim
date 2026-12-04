@@ -148,10 +148,7 @@ function M.update(buf, cells)
       local middle = math.floor((low + high) / 2)
       if spans[middle].begin[1] - 1 < header.row then low = middle + 1 else high = middle - 1 end
     end
-    -- Only a cell that is its whole code block owns that block's header alone.
-    local span = spans[low]
-    if not span or span.begin[1] ~= header.first.line or span.begin[2] ~= header.first.col
-      or span["end"][1] ~= header.last.line or span["end"][2] ~= header.last.col then
+    if not spans[low] or spans[low].begin[1] - 1 ~= header.row or not ui.owns_header(buf, cell, header.row) then
       return full()
     end
     local marks = {}

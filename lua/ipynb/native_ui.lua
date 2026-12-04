@@ -473,7 +473,7 @@ function M.sync(buf, cells, ids)
     positions[cell] = extmark_position(buf, cell.ui.begin_mark) or normalize_position(cell.data.begin)
   end
   table.sort(order, function(left, right) return position_before(positions[left], positions[right]) end)
-  state.order = order
+  state.order, state.index = order, nil
   state.header_revision = (state.header_revision or 0) + 1
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
@@ -595,10 +595,26 @@ function M.header_revision(buf)
 end
 
 function M.cell_header(cell)
-  local first, last = current_positions(cell)
+  local first = current_positions(cell)
   return first and { row = first.line - 1, execution_count = cell.data.execution_count,
-    status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell),
-    first = first, last = last }
+    status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell) }
+end
+
+-- Cells that start on one row sit together in the order; the last one shows that row's header.
+function M.owns_header(buf, cell, row)
+  local state = buffers[buf]
+  if not state.index then
+    state.index = {}
+    for index, item in ipairs(state.order) do state.index[item] = index end
+  end
+  local index = state.index[cell]
+  if not index then return false end
+  for following = index + 1, #state.order do
+    local begin_pos = extmark_position(buf, state.order[following].ui.begin_mark)
+    if not begin_pos or begin_pos.line - 1 ~= row then return true end
+    if current_positions(state.order[following]) then return false end
+  end
+  return true
 end
 
 function M.cell_headers(buf)
