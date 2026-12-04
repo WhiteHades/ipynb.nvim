@@ -310,6 +310,40 @@ local function set_notebook_keymaps(bufnr)
   vim.b[bufnr].notebook_keymaps_set = true
 end
 
+local pending_otter = {}
+
+local function notebook_otter_ready(bufnr)
+  local keeper = package.loaded["otter.keeper"]
+  local embedded = vim.fn.bufnr(vim.api.nvim_buf_get_name(bufnr) .. ".otter.py")
+  return embedded >= 0 and vim.api.nvim_buf_is_loaded(embedded) and keeper and keeper.rafts[bufnr]
+end
+
+local function attach_notebook_otter(bufnr)
+  pending_otter[bufnr] = nil
+  if not vim.api.nvim_buf_is_loaded(bufnr) or not is_ipynb_buffer(bufnr) then return end
+  vim.api.nvim_buf_call(bufnr, function()
+    local otter = require("otter")
+    if notebook_otter_ready(bufnr) then
+      otter.sync_raft(bufnr)
+    else
+      otter.activate({ "python" }, true, true)
+    end
+  end)
+  require("ipynb.diagnostics").attach(bufnr)
+  require("ipynb.indent").attach(bufnr)
+  vim.b[bufnr].ipynb_otter_started = true
+end
+
+local function defer_notebook_otter(bufnr)
+  if pending_otter[bufnr] then return end
+  local function attach()
+    if pending_otter[bufnr] == attach then attach_notebook_otter(bufnr) end
+  end
+  pending_otter[bufnr] = attach
+  -- Give Neovim one frame to draw the notebook before Otter parses its injections.
+  vim.defer_fn(attach, 20)
+end
+
 local function activate_notebook_buffer(bufnr)
   if not is_ipynb_buffer(bufnr) then
     return
@@ -317,11 +351,9 @@ local function activate_notebook_buffer(bufnr)
 
   if vim.b[bufnr].ipynb_activation_tick == vim.api.nvim_buf_get_changedtick(bufnr)
     and vim.b[bufnr].ipynb_markdown_enabled == true then
-    local embedded = vim.fn.bufnr(vim.api.nvim_buf_get_name(bufnr) .. ".otter.py")
-    local keeper = package.loaded["otter.keeper"]
     local highlighter = vim.treesitter.highlighter.active[bufnr]
-    if embedded >= 0 and vim.api.nvim_buf_is_loaded(embedded)
-      and keeper and keeper.rafts[bufnr] and highlighter and highlighter.ipynb_fences then return end
+    if (pending_otter[bufnr] or notebook_otter_ready(bufnr))
+      and highlighter and highlighter.ipynb_fences then return end
   end
 
   vim.b[bufnr].notebook_markdown = true
@@ -334,17 +366,11 @@ local function activate_notebook_buffer(bufnr)
   end
 
   ensure_notebook_rendering(bufnr)
-  vim.api.nvim_buf_call(bufnr, function()
-    local otter = require("otter")
-    local embedded = vim.fn.bufnr(vim.api.nvim_buf_get_name(bufnr) .. ".otter.py")
-    if embedded >= 0 and vim.api.nvim_buf_is_loaded(embedded) and require("otter.keeper").rafts[bufnr] then
-      otter.sync_raft(bufnr)
-    else
-      otter.activate({ "python" }, true, true)
-    end
-  end)
-  require("ipynb.diagnostics").attach(bufnr)
-  require("ipynb.indent").attach(bufnr)
+  if vim.b[bufnr].ipynb_otter_started then
+    attach_notebook_otter(bufnr)
+  else
+    defer_notebook_otter(bufnr)
+  end
 
   set_notebook_keymaps(bufnr)
   if M.options.auto_init then ensure_notebook_kernel(bufnr) end
@@ -476,7 +502,13 @@ function M.setup(opts)
     require("ipynb.markdown").refresh(ev.buf)
     require("ipynb.native_ui").refresh(ev.buf, ev.event == "TextChanged" or ev.event == "TextChangedI")
   end)
-  autocmd("BufWritePre", function(ev) require("ipynb.editor").format(ev.buf) end)
+  autocmd("InsertEnter", function(ev)
+    if pending_otter[ev.buf] then attach_notebook_otter(ev.buf) end
+  end)
+  autocmd("BufWritePre", function(ev)
+    if pending_otter[ev.buf] then attach_notebook_otter(ev.buf) end
+    require("ipynb.editor").format(ev.buf)
+  end)
   autocmd("BufWritePost", function(ev) require("ipynb.editor").lint(ev.buf) end)
   vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = function()
     -- image.nvim updates terminal cell pixels in this same event.
