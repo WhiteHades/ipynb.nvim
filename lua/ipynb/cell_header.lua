@@ -57,7 +57,7 @@ function M.refresh(buf)
       if vim.api.nvim_strwidth(text) > width - 12 then text = (" %d  In[%s]%s"):format(index, count, edge) end
       if vim.api.nvim_strwidth(text) > width - 12 then text = (" %d%s"):format(index, edge) end
       busy = busy or (moving and text:find("Running", 1, true) ~= nil)
-      local id, value = marks[row], text .. "\0" .. cell.group
+      local id, value = marks[row], text .. "\0" .. (cell.group or "")
       marks[row] = nil
       if not id or texts[id] ~= value then
         id = vim.api.nvim_buf_set_extmark(buf, namespace, row, 0, {
