@@ -330,8 +330,13 @@ refresh_cells = function(buf, cells)
   local layout = info and table.concat({win, info.width, info.textoff, info.height, view.config_revision}, ":")
   if layout ~= state.output_layout then return refresh(buf, false) end
   local context = {}
-  for _, cell in ipairs(cells) do
-    output.show_virtual(cell, false, context)
+  for _, cell in ipairs(cells) do output.show_virtual(cell, false, context) end
+  -- Drawing can resize the window, and taller output moves the floats of later cells.
+  info = valid_win(win) and vim.fn.getwininfo(win)[1]
+  if not info or table.concat({win, info.width, info.textoff, info.height, view.config_revision}, ":") ~= layout then
+    return refresh(buf, false)
+  end
+  for _, cell in ipairs(state.order) do
     if cell.ui.float and valid_win(cell.ui.float.win) then output.render_float(cell, false) end
   end
   require("ipynb.cell_header").update(buf, cells)
@@ -590,9 +595,10 @@ function M.header_revision(buf)
 end
 
 function M.cell_header(cell)
-  local first = current_positions(cell)
+  local first, last = current_positions(cell)
   return first and { row = first.line - 1, execution_count = cell.data.execution_count,
-    status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell) }
+    status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell),
+    first = first, last = last }
 end
 
 function M.cell_headers(buf)
