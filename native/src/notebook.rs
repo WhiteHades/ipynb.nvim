@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 mod converter;
+mod markdown;
 pub use converter::Converter;
 
 #[cfg(unix)]
