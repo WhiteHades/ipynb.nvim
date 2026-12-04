@@ -312,24 +312,50 @@ end
 
 local pending_otter = {}
 
--- Otter reads only the regions of code fences. Its own parser keeps it from
--- building an inline Markdown tree for every prose cell, and one combined tree per
--- language replaces one tree per fence, so each keystroke updates a few trees.
+-- Otter reads only the regions of injected code. Its parser uses the configured
+-- Markdown injections without inline Markdown, which adds a tree per prose cell, and
+-- puts all Python fences in one tree, so each keystroke updates a few trees.
 local otter_parsers = {}
+local fence = "%(fenced_code_block%s*%(info_string%s*%(language%)%s*@injection%.language%)"
+  .. "%s*%(code_fence_content%)%s*@injection%.content%)"
+local fences = [[
+(fenced_code_block
+  (info_string (language) @injection.language)
+  (code_fence_content) @injection.content
+  (#eq? @injection.language "python")
+  (#set! injection.combined))
+(fenced_code_block
+  (info_string (language) @injection.language)
+  (code_fence_content) @injection.content
+  (#not-eq? @injection.language "python"))
+]]
+
+local function otter_injections()
+  local query = vim.treesitter.query
+  local configured = query.get("markdown", "injections")
+  if not configured then return end
+  local files = {}
+  for _, file in ipairs(query.get_files("markdown", "injections")) do
+    files[#files + 1] = table.concat(vim.fn.readfile(file), "\n")
+  end
+  local text = table.concat(files, "\n")
+  if not vim.deep_equal(query.parse("markdown", text).info, configured.info) then return end
+  text = text:gsub(fence, fences, 1) .. "\n; ipynb otter\n"
+  local own = query.parse("markdown", text)
+  for index, directives in pairs(own.info.patterns) do
+    for _, directive in ipairs(directives) do
+      if directive[1] == "set!" and directive[2] == "injection.language"
+        and directive[3] == "markdown_inline" then own.query:disable_pattern(index) end
+    end
+  end
+  return text
+end
 
 local function otter_parser(bufnr)
   if otter_parsers[bufnr] then return otter_parsers[bufnr] end
-  local parser = vim.treesitter._create_parser(bufnr, "markdown", {
-    injections = {
-      markdown = [[
-        (fenced_code_block
-          (info_string (language) @injection.language)
-          (code_fence_content) @injection.content
-          (#set! injection.combined))
-      ]],
-      python = "",
-    },
-  })
+  local text = otter_injections()
+  local parser = text and vim.treesitter._create_parser(bufnr, "markdown",
+    { injections = { markdown = text, python = "" } }) or vim.treesitter.get_parser(bufnr, "markdown")
   parser:register_cbs({ on_detach = function() otter_parsers[bufnr] = nil end })
   otter_parsers[bufnr] = parser
   return parser
@@ -354,13 +380,14 @@ local function attach_notebook_otter(bufnr)
     else
       local get_parser = vim.treesitter.get_parser
       local parser = otter_parser(bufnr)
-      vim.treesitter.get_parser = function(buf, lang, ...)
+      local function swap(buf, lang, ...)
         if buf ~= bufnr or lang ~= "markdown" then return get_parser(buf, lang, ...) end
         vim.treesitter.get_parser = get_parser
         return parser
       end
+      vim.treesitter.get_parser = swap
       local ok, err = pcall(otter.activate, { "python" }, true, true)
-      vim.treesitter.get_parser = get_parser
+      if vim.treesitter.get_parser == swap then vim.treesitter.get_parser = get_parser end
       if not ok then error(err, 0) end
     end
   end)
