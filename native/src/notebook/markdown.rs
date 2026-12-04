@@ -80,11 +80,16 @@ impl Fast {
         if !root.join("pyvenv.cfg").is_file() {
             return None;
         }
-        let site = std::fs::read_dir(root.join("lib"))
+        // With several interpreter directories, the one Python imports from is not certain.
+        let mut sites = std::fs::read_dir(root.join("lib"))
             .ok()?
             .flatten()
             .map(|entry| entry.path().join("site-packages"))
-            .find(|site| site.join("jupytext").is_dir())?;
+            .filter(|site| site.join("jupytext").is_dir());
+        let site = sites.next()?;
+        if sites.next().is_some() {
+            return None;
+        }
         let version = std::fs::read_to_string(site.join("jupytext/version.py")).ok()?;
         let version = version.lines().find_map(|line| {
             let value = line.strip_prefix("__version__ = ")?.trim();
@@ -327,19 +332,29 @@ fn config_free(value: &Value) -> R<PathBuf> {
     if path.ancestors().skip(1).any(configured) {
         return Err(unsupported!());
     }
-    let env = |name| std::env::var(name).ok();
+    // Python still searches a directory whose name is not UTF-8.
+    let env = |name| match std::env::var_os(name) {
+        None => Ok(None),
+        Some(value) => value.into_string().map(Some).map_err(|_| unsupported!()),
+    };
+    let (home, profile) = (env("XDG_CONFIG_HOME")?, env("USERPROFILE")?);
+    let (dirs_value, all_users, home_dir) = (
+        env("XDG_CONFIG_DIRS")?,
+        env("ALLUSERSPROFILE")?,
+        env("HOME")?,
+    );
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(value) = env("XDG_CONFIG_HOME") {
+    if let Some(value) = home {
         dirs.extend(value.split(':').map(PathBuf::from));
-    } else if let Some(value) = env("USERPROFILE") {
+    } else if let Some(value) = profile {
         dirs.push(value.into());
-    } else if let Some(home) = env("HOME") {
+    } else if let Some(home) = home_dir {
         dirs.push(Path::new(&home).join(".config"));
         dirs.push(home.into());
     }
-    if let Some(value) = env("XDG_CONFIG_DIRS") {
+    if let Some(value) = dirs_value {
         dirs.extend(value.split(':').map(PathBuf::from));
-    } else if let Some(value) = env("ALLUSERSPROFILE") {
+    } else if let Some(value) = all_users {
         dirs.push(value.into());
     } else {
         dirs.extend(["/usr/local/share/", "/usr/share/"].map(PathBuf::from));
