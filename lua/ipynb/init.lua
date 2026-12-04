@@ -312,15 +312,21 @@ end
 
 local pending_otter = {}
 
--- Otter reads only code fences. Its own parser keeps it from building an inline
--- Markdown tree for every prose cell, which every keystroke would then update.
+-- Otter reads only the regions of code fences. Its own parser keeps it from
+-- building an inline Markdown tree for every prose cell, and one combined tree per
+-- language replaces one tree per fence, so each keystroke updates a few trees.
 local otter_parsers = {}
 
 local function otter_parser(bufnr)
   if otter_parsers[bufnr] then return otter_parsers[bufnr] end
   local parser = vim.treesitter._create_parser(bufnr, "markdown", {
     injections = {
-      markdown = "(fenced_code_block (info_string (language) @injection.language) (code_fence_content) @injection.content)",
+      markdown = [[
+        (fenced_code_block
+          (info_string (language) @injection.language)
+          (code_fence_content) @injection.content
+          (#set! injection.combined))
+      ]],
       python = "",
     },
   })
