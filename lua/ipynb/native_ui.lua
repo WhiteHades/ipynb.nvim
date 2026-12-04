@@ -463,8 +463,9 @@ function M.sync(buf, cells, ids)
       if state.selected_id == id then state.selected_id = nil end
     end
   end
-  -- With the same cells and text, the order and every other cell's view still hold.
-  if not reordered and #order == #state.order and state.changedtick == vim.api.nvim_buf_get_changedtick(buf) then
+  -- With the same cells and text since the last sort, the order and every other cell's view still hold.
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  if not reordered and #order == #state.order and state.changedtick == tick and state.sorted_tick == tick then
     if not vim.b[buf].ipynb_read_incomplete then refresh_cells(buf, updated) end
     return true, changed_any, missing, persisted
   end
@@ -473,7 +474,7 @@ function M.sync(buf, cells, ids)
     positions[cell] = extmark_position(buf, cell.ui.begin_mark) or normalize_position(cell.data.begin)
   end
   table.sort(order, function(left, right) return position_before(positions[left], positions[right]) end)
-  state.order, state.by_begin = order, nil
+  state.order, state.by_begin, state.sorted_tick = order, nil, tick
   state.header_revision = (state.header_revision or 0) + 1
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
