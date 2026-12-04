@@ -39,6 +39,8 @@ _convert_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
 
 def _compiled_cell_checks() -> None:
     """Check each new cell with a compiled schema; nbformat's own check reports any failure."""
+    if os.environ.get("NBFORMAT_VALIDATOR") not in (None, "fastjsonschema"):
+        return
     try:
         import fastjsonschema
         from nbformat.v4 import nbbase
