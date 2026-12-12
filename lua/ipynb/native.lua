@@ -541,8 +541,9 @@ function M.call(name, args, bang)
     local p = context(true)
     p.shared = args[1] == "shared"
     p.path = args[p.shared and 2 or 1] or saved_state_path()
-    local result = M.request("load", p)
-    return result
+    local project = require("ipynb.project").resolve(p.buf, options, "project")
+    p.cwd, p.python = project.cwd, project.python
+    return M.request("load", p)
   end
   if name == "IpynbUpdateOption" then
     if #args ~= 2 then error("IpynbUpdateOption requires an option name and value") end

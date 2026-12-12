@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use super::{Cell, Engine, text};
 use crate::notebook;
@@ -34,7 +35,7 @@ impl Engine {
             .get(&kernel)
             .and_then(|info| info["kernel"].as_str())
             .unwrap_or(&kernel);
-        let snapshot = json!({"version":1,"kernel":name,
+        let snapshot = json!({"version":1,"kernel":name,"kernel_id":kernel,
             "content_checksum":checksum,"cells":cells});
         notebook::write_atomic(Self::path(params)?, &snapshot, None)?;
         Ok(())
@@ -49,9 +50,15 @@ impl Engine {
         if snapshot["version"] != 1 {
             bail!("Unsupported saved state version");
         }
+        let shared = params["shared"] == true;
         let name = snapshot["kernel"]
             .as_str()
             .context("Saved kernel name is required")?;
+        let kernel_id = if shared {
+            snapshot["kernel_id"].as_str().unwrap_or(name)
+        } else {
+            name
+        };
         let lines: Vec<&str> = params["lines"]
             .as_array()
             .context("Buffer lines required")?
@@ -95,9 +102,11 @@ impl Engine {
             if !count.is_null() && !count.is_i64() {
                 bail!("Invalid saved execution count");
             }
-            if !matches!(saved["status"].as_u64(), Some(0..=3)) {
-                bail!("Invalid saved cell status");
-            }
+            let status = match saved["status"].as_u64() {
+                Some(3) => "new",
+                Some(0..=2) => "done",
+                _ => bail!("Invalid saved cell status"),
+            };
             let success = saved["success"]
                 .as_bool()
                 .context("Invalid saved success flag")?;
@@ -150,18 +159,35 @@ impl Engine {
                 }
                 outputs.push(Value::Object(output));
             }
-            restored.push((begin, end, source.join("\n"), count, success, outputs));
+            restored.push((
+                begin,
+                end,
+                source.join("\n"),
+                count,
+                status,
+                success,
+                outputs,
+            ));
         }
         // Validate the complete file before starting a kernel or replacing UI state.
+        let mut init = json!({"buf":buf,"kernel":kernel_id,"shared":shared,"cwd":params["cwd"]});
+        if !shared && name == "project" {
+            init["python"] = json!(params["python"].as_str().context(
+                "Project Python is missing. Set up the notebook's .venv before loading saved state."
+            )?);
+        }
         let kernel = self
-            .dispatch(
-                "init",
-                &json!({"buf":buf,"kernel":name,"shared":params["shared"]}),
-            )?
+            .init(&init)?
             .as_str()
             .context("Kernel initialization failed")?
             .to_owned();
-        for (begin, end, source, count, success, outputs) in restored {
+        let mut identities: HashMap<_, _> = self
+            .cells
+            .extract_if(.., |c| c.buf == buf)
+            .map(|cell| ((cell.begin, cell.end), cell.notebook_id))
+            .collect();
+        self.prune_requests();
+        for (begin, end, source, count, status, success, outputs) in restored {
             let id = self.next_cell;
             self.next_cell += 1;
             self.cells.push(Cell {
@@ -171,12 +197,12 @@ impl Engine {
                 begin,
                 end,
                 source,
-                notebook_id: None,
+                notebook_id: identities.remove(&(begin, end)).flatten(),
                 count,
                 success,
                 outputs,
                 html_revision: 0,
-                status: "done",
+                status,
                 old: true,
                 deleted: false,
                 clear_next: false,
