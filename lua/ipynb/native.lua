@@ -34,7 +34,8 @@ local function configured_options()
   }
   for name, default in pairs(defaults) do
     local value = vim.g["ipynb_" .. name]
-    result[name] = value == nil and default or value
+    if value == nil then value = default end
+    result[name] = value
   end
   result.open_cmd = vim.g.ipynb_open_cmd
   return result
