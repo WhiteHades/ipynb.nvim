@@ -279,10 +279,10 @@ function M.initialize(buf, selection, shared)
 end
 
 local function current()
-  local p = context()
-  local cell = ui().current(p.buf, p.cursor[1], p.cursor[2])
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local cell = ui().current(vim.api.nvim_get_current_buf(), cursor[1] - 1, cursor[2])
   if not cell then error("Place the cursor inside a cell with output") end
-  return cell, p
+  return cell
 end
 
 local function kernel(params, requested, callback)
@@ -315,7 +315,11 @@ local function evaluate(first, last, requested, source)
   local params = context()
   local range = execution_range(params.buf, first, last, source)
   params.begin, params["end"], params.source = range.begin, range["end"], range.source
-  return kernel(params, requested, function(p) return M.request("execute", p) end)
+  return kernel(params, requested, function(p)
+    local id = M.request("execute", p)
+    if source then ui().set_argument(p.buf, id, source) end
+    return id
+  end)
 end
 
 function M.evaluate_spans(spans)
@@ -454,30 +458,25 @@ function M.call(name, args, bang)
     return evaluate({row,0}, {row,-1}, args[1])
   end
   if name == "IpynbEvaluateArgument" then
-    local requested = vim.tbl_contains(buffer_kernels(vim.api.nvim_get_current_buf()), args[1]) and table.remove(args,1) or nil
-    return evaluate({0,0}, {0,0}, requested, table.concat(args," "))
+    local source = args[1] or ""
+    local requested = source:match("^%S+")
+    if requested and vim.tbl_contains(buffer_kernels(vim.api.nvim_get_current_buf()), requested) then
+      source = source:gsub("^%S+%s*", "")
+    else
+      requested = nil
+    end
+    return evaluate({0,0}, {0,0}, requested, source)
   end
   if name == "IpynbEvaluateVisual" or name == "IpynbOperatorfunc" then
-    local first_mark, last_mark = "'<", "'>"
-    if name == "IpynbOperatorfunc" then first_mark, last_mark = "'[", "']" end
-    local first, last = vim.fn.getpos(first_mark), vim.fn.getpos(last_mark)
+    local visual = name == "IpynbEvaluateVisual"
+    local mode = visual and vim.fn.visualmode() or ({ line = "V", char = "v" })[args[1]]
+    if mode ~= "v" and mode ~= "V" then error("Use a character or line selection to run code") end
+    local first, last = vim.fn.getpos(visual and "'<" or "'["), vim.fn.getpos(visual and "'>" or "']")
     if first[2] == 0 or last[2] == 0 then error("No selection found") end
-    local first_text, last_text = vim.fn.getline(first[2]), vim.fn.getline(last[2])
-    local first_col = math.min(math.max(0, first[3] - 1), #first_text)
-    local last_col = math.min(last[3], #last_text)
-    if last_col > 0 and last_col < #last_text then
-      last_col = vim.fn.byteidx(last_text, vim.fn.charidx(last_text, last_col - 1) + 1)
-    end
-    if name == "IpynbOperatorfunc" then
-      local kind = args[1]
-      if kind == "line" then
-        first_col, last_col = 0, #last_text
-      elseif kind ~= "char" then
-        error("this kind of selection is not supported: '" .. tostring(kind) .. "'")
-      end
-    end
-    return evaluate({ first[2] - 1, first_col }, { last[2] - 1, last_col },
-      name == "IpynbEvaluateVisual" and args[1] or nil)
+    local spans = vim.fn.getregionpos(first, last, { type = mode, exclusive = visual and vim.o.selection == "exclusive" })
+    first, last = spans[1][1], spans[#spans][2]
+    return evaluate({ first[2] - 1, math.max(0, first[3] - 1) }, { last[2] - 1, last[3] },
+      visual and args[1] or nil)
   end
   if name == "IpynbEvaluateOperator" then
     vim.go.operatorfunc = "IpynbOperatorfunc"
@@ -498,13 +497,8 @@ function M.call(name, args, bang)
   if name == "IpynbReevaluateAll" or name == "IpynbReevaluateCell" then
     local p = context()
     if name == "IpynbReevaluateCell" then local cell = current(); p.cell = cell.id end
-    local deleted = {}
     for _, position in ipairs(p.positions) do
-      if position.deleted then deleted[position.id] = true end
-    end
-    for _, cell in ipairs(ui().cells(p.buf)) do
-      if (not p.cell or cell.id == p.cell) and not deleted[cell.id]
-        and type(cell.kernel) == "string" and cell.kernel:sub(1, 6) == "saved:" then
+      if not position.deleted and (not p.cell or position.id == p.cell) and ui().is_preview(p.buf, position.id) then
         return kernel(p,args[1],function(value) return M.request("reevaluate",value) end)
       end
     end
@@ -667,7 +661,8 @@ function M.register()
   }
   for name, command_options in pairs(commands) do
     vim.api.nvim_create_user_command(name,function(args)
-      local ok,err = pcall(M.call,name,args.fargs,args.bang)
+      local values = name == "IpynbEvaluateArgument" and { args.args } or args.fargs
+      local ok,err = pcall(M.call,name,values,args.bang)
       if not ok then notify(tostring(err)) end
     end,vim.tbl_extend("force", command_options, {force=true}))
   end

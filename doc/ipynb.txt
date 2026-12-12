@@ -173,7 +173,7 @@ terminal.
 <localleader>b  Insert a code cell below.
 <localleader>m  Insert a Markdown cell below.
 <localleader>s  Interrupt execution.
-<localleader>r  Run the cell or visual selection.
+<localleader>r  Run the cell or a characterwise or linewise visual selection.
 <localleader>R  Run all cells.
 <localleader>a  Run the cell and cells above it.
 <localleader>o  Open and focus output. Normal Vim motions scroll the output.
