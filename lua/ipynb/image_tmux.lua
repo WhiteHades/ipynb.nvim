@@ -226,14 +226,7 @@ function M.watch(callback)
     return false
   end
 
-  local made, fs_event = pcall(uv.new_fs_event)
-  if not made or not fs_event then
-    remove_hooks(nonce)
-    remove_files(state)
-    return false
-  end
-  state.watcher = fs_event
-  local start_ok, started = pcall(state.watcher.start, state.watcher, state.signal, {}, function()
+  local function changed()
     if not state.active or watcher ~= state then return end
     offset, recipients, live_clients = nil, nil, nil
     if state.scheduled then return end
@@ -242,8 +235,17 @@ function M.watch(callback)
       state.scheduled = false
       if state.active and watcher == state then state.callback() end
     end)
-  end)
-  if not start_ok or not started then
+  end
+  local function listen(create, options)
+    local made, handle = pcall(create)
+    if not made or not handle then return end
+    local ok, started = pcall(handle.start, handle, state.signal, options, changed)
+    if ok and started then return handle end
+    handle:close()
+  end
+  -- The per-user inotify quota can be full even when the file is writable.
+  state.watcher = listen(uv.new_fs_event, {}) or listen(uv.new_fs_poll, 200)
+  if not state.watcher then
     remove_hooks(nonce)
     remove_files(state)
     return false
