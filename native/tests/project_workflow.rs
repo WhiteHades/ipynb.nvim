@@ -293,6 +293,11 @@ local ok, err = xpcall(function()
   item.pipe_disk_after = vim.fn.readfile(paths[1], 'b')
   item.pipe_save_ok, item.pipe_save_error = pcall(vim.cmd.write)
   item.pipe_saved = snapshot()
+  vim.api.nvim_buf_set_lines(first_buf, 0, -1, false, {{'---', 'jupyter:', '  broken: [', '---'}})
+  choice = paths[1]
+  vim.cmd('IpynbJupytext sync')
+  assert(not vim.bo[first_buf].modified and snapshot().buffer == item.pipe_saved.buffer,
+    'sync must allow recovery from disk when the edited header is invalid')
 end, debug.traceback)
 vim.ui.input, vim.ui.select, vim.notify = original_input, original_select, original_notify
 result.error = not ok and err or nil

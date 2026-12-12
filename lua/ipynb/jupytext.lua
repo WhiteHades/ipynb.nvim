@@ -188,18 +188,20 @@ local function export(ctx)
 end
 
 local function sync(ctx)
-  local info = request(ctx, "info")
+  local info = request(ctx, "info", { sync_sources = true })
   if not info then return end
-  local choices = { { label = "Current editor buffer", source = "buffer" } }
+  local choices = { info.disk_only and { label = "Cancel" } or { label = "Current editor buffer", source = "buffer" } }
   for _, pair in ipairs(info.pairs or {}) do
     choices[#choices + 1] = { label = relative(pair.path) .. " [" .. pair_format(pair.fmt) .. "]", source = pair.path }
   end
   local prompt = "Sync from which source? Other paired files will be updated."
-  if vim.bo[ctx.buf].modified or #(info.changed or {}) > 0 then
+  if info.disk_only then
+    prompt = "Cannot convert the buffer. Discard unsaved edits and outputs and sync from which file?"
+  elseif vim.bo[ctx.buf].modified or #(info.changed or {}) > 0 then
     prompt = "Unsaved or external changes: choose the source to keep"
   end
   select(ctx, choices, { prompt = prompt, format_item = function(item) return item.label end }, function(item)
-    persist(ctx, "sync", { source = item.source })
+    if item.source then persist(ctx, "sync", { source = item.source, disk_only = info.disk_only }) end
   end)
 end
 

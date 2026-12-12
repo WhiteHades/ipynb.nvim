@@ -84,7 +84,7 @@ impl Engine {
         ))
     }
 
-    fn read_compatible_notebook(&mut self, path: &Path) -> Result<Value> {
+    pub(super) fn read_compatible_notebook(&mut self, path: &Path) -> Result<Value> {
         if let Ok(notebook) = notebook::read_json(path)
             && notebook["nbformat"] == 4
         {
