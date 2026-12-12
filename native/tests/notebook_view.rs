@@ -921,6 +921,9 @@ local ok, err = xpcall(function()
   vim.cmd('edit!')
   assert(#require('ipynb.cells').executable(saved_buf) == 2 and ui.positions(saved_buf)[1].source == '',
     'reopening an emptied cell lost its output anchor')
+  vim.cmd('IpynbGoto 1')
+  vim.cmd('IpynbNext')
+  assert(vim.fn.line('.') == ui.positions(saved_buf)[2].begin[1] + 1, 'navigation stalled on an empty cell')
   local pixels, image_rows = 8, 8
   package.loaded['ipynb.molten_load_image_nvim'] = {image_api={
     from_file=function(_, opts) return opts.id end,

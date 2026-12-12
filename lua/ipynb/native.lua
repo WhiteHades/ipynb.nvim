@@ -593,43 +593,7 @@ function M.call(name, args, bang)
     return
   end
   if name == "IpynbNext" or name == "IpynbPrev" or name == "IpynbGoto" then
-    local p = context()
-    local cells = ui().cells(p.buf)
-    local function before(left, right)
-      return left[1] < right[1] or (left[1] == right[1] and left[2] < right[2])
-    end
-    local function contains(cell, position)
-      return not before(position, cell.begin) and before(position, cell["end"])
-    end
-    table.sort(cells, function(a, b) return before(a.begin, b.begin) end)
-    if #cells == 0 then return end
-    local count = tonumber(args[1]) or 1
-    local index
-    if name == "IpynbGoto" then
-      index = (count - 1) % #cells + 1
-    else
-      if name == "IpynbPrev" then count = -count end
-      if before(p.cursor, cells[1].begin) then
-        index = 1
-        if count > 0 then count = count - 1 end
-      elseif before(cells[#cells]["end"], p.cursor) then
-        index = #cells
-        if count < 0 then count = count + 1 end
-      else
-        for candidate, cell in ipairs(cells) do
-          local next_cell = cells[candidate + 1]
-          if contains(cell, p.cursor) or (next_cell and before(cell["end"], p.cursor) and before(p.cursor, next_cell.begin)) then
-            index = candidate
-            break
-          end
-        end
-      end
-      if not index then return end
-      index = (index - 1 + count) % #cells + 1
-    end
-    local target = cells[index].begin
-    vim.api.nvim_win_set_cursor(0, { target[1] + 1, target[2] })
-    return
+    return ui().navigate(name, tonumber(args[1]) or 1)
   end
   if name == "IpynbHideOutput" then return ui().hide(true) end
   if name == "IpynbBufLeave" then return ui().hide(false, nil, args and args[1]) end
