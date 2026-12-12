@@ -631,7 +631,7 @@ fn jupytext_config_pair_sync_and_export_keep_outputs_and_reject_conflicts() -> R
     std::fs::write(&script, &external)?;
     assert!(
         engine
-            .remember_pairs(&path, &compared)
+            .remember_pairs(1, &path, &compared)
             .unwrap_err()
             .to_string()
             .contains("changed on disk")
@@ -726,8 +726,14 @@ fn jupytext_config_pair_sync_and_export_keep_outputs_and_reject_conflicts() -> R
         "template":Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/template.ipynb")}))?;
     engine.write(&json!({"path":fresh_path,"buf":2,"text":fresh["text"],"mtime":null}))?;
     assert!(fresh_path.with_extension("py").is_file());
-    let reopened = engine.read(&json!({"path":fresh_path}))?;
+    let reopened = engine.read(&json!({"path":fresh_path,"buf":2}))?;
     assert_eq!(reopened["paired_changed"], json!([]));
+    engine.dispatch("deinit", &json!({"buf":2}))?;
+    assert!(engine.paired.contains_key(&fresh_path));
+    engine.dispatch("unload", &json!({"buf":2}))?;
+    assert!(!engine.paired.contains_key(&fresh_path));
+    assert!(engine.paired.contains_key(&path));
+    assert!(engine.read_cache.is_none());
     std::fs::remove_file(directory.path().join("jupytext.toml"))?;
     let marker = directory.path().join("executed");
     std::fs::write(

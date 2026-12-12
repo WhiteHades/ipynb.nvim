@@ -47,6 +47,7 @@ impl FileState {
 }
 
 pub(super) struct PairState {
+    pub(super) buf: u64,
     files: BTreeMap<PathBuf, FileState>,
     divergent: Vec<PathBuf>,
 }
@@ -88,7 +89,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn remember_pairs(&mut self, path: &Path, info: &Value) -> Result<()> {
+    pub(super) fn remember_pairs(&mut self, buf: u64, path: &Path, info: &Value) -> Result<()> {
         let files = pair_files(path, info)?;
         for pair in info["pairs"]
             .as_array()
@@ -109,12 +110,13 @@ impl Engine {
                 );
             }
         }
-        self.remember_pair_files(path, info, files);
+        self.remember_pair_files(buf, path, info, files);
         Ok(())
     }
 
     fn remember_pair_files(
         &mut self,
+        buf: u64,
         path: &Path,
         info: &Value,
         files: BTreeMap<PathBuf, FileState>,
@@ -122,6 +124,7 @@ impl Engine {
         self.paired.insert(
             path.to_owned(),
             PairState {
+                buf,
                 files,
                 divergent: info["divergent"]
                     .as_array()
@@ -298,7 +301,7 @@ impl Engine {
                         })
                     })
             });
-            self.remember_pair_files(&path, &plan, observed);
+            self.remember_pair_files(buf, &path, &plan, observed);
             self.read_cache = None;
             if action != "save" {
                 self.cells.retain(|cell| cell.buf != buf);

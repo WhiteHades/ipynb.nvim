@@ -29,6 +29,7 @@ impl std::fmt::Display for SourceComparison {
 impl std::error::Error for SourceComparison {}
 
 struct ReadCache {
+    buf: u64,
     path: PathBuf,
     modified: std::time::SystemTime,
     notebook: Value,
@@ -122,7 +123,12 @@ impl Engine {
                 Ok(self.state())
             }
             "init" => self.init(params),
-            "deinit" | "unload" => self.deinit(buf),
+            "deinit" => self.deinit(buf),
+            "unload" => {
+                self.paired.retain(|_, state| state.buf != buf);
+                self.read_cache.take_if(|cache| cache.buf == buf);
+                self.deinit(buf)
+            }
             "code_spans" => {
                 let spans = params["spans"]
                     .as_array()

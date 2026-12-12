@@ -119,10 +119,12 @@ impl Engine {
             recovered["recovery_backup"] = json!(backup);
             return Ok(recovered);
         }
-        self.remember_pairs(path, &result)?;
+        let buf = params["buf"].as_u64().unwrap_or(0);
+        self.remember_pairs(buf, path, &result)?;
         self.read_cache = before
             .filter(|_| before == after)
             .map(|modified| ReadCache {
+                buf,
                 path: path.to_owned(),
                 modified,
                 text_digest: Sha256::digest(result["text"].as_str().unwrap_or("").as_bytes())

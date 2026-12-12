@@ -55,6 +55,7 @@ local function receive(message)
   elseif closing then
     return
   elseif message.event == "cells" then
+    if not vim.api.nvim_buf_is_loaded(message.buf) then return end
     local _, _, missing, persisted = ui().sync(message.buf, message.cells, message.order)
     if missing and job then
       -- The editor dropped cells the engine considers delivered; ask for every view again.
@@ -339,7 +340,8 @@ end
 function M.call(name, args, bang)
   args = args or {}
   if name == "IpynbNotebookRead" then
-    local result = M.request("read", { path = args[1], template = args[2], readonly = vim.bo.readonly })
+    local result = M.request("read", { buf = vim.api.nvim_get_current_buf(),
+      path = args[1], template = args[2], readonly = vim.bo.readonly })
     if result.recovery_backup then
       vim.schedule(function()
         vim.notify("Recovered Jupytext Markdown as notebook JSON. Original saved at " .. result.recovery_backup)
@@ -414,7 +416,7 @@ function M.call(name, args, bang)
     end
     local final = final_kernels(buf)
     for _ = 1, #final do user_event("IpynbDeinitPre") end
-    if job then M.request("deinit", { buf = buf, positions = ui().positions(buf) }) end
+    if job then M.request(unload and "unload" or "deinit", { buf = buf }) end
     ui().clear(buf)
     clear_buffer_state(buf)
     if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].notebook_kernel_initialized = false end
@@ -688,8 +690,8 @@ function M.setup(opts)
   -- Reclaim commands from stale Python remote-plugin manifests after upgrades.
   vim.api.nvim_create_autocmd("SourcePost",{group=group,pattern="*/plugin/rplugin.vim",callback=M.register})
   vim.api.nvim_create_autocmd("BufUnload",{group=group,callback=function(ev)
-    -- Saved output previews also own windows, even without a running kernel.
-    if not closing and (#buffer_kernels(ev.buf)>0 or #ui().cells(ev.buf)>0) then
+    if not closing and (vim.b[ev.buf].ipynb_disk_path or vim.b[ev.buf].ipynb_read_incomplete
+      or #buffer_kernels(ev.buf) > 0 or ui().has_buffer(ev.buf)) then
       pcall(M.call,"IpynbOnBufferUnload",{ev.buf})
     end
   end})

@@ -658,6 +658,10 @@ function M.current(buf, row, col)
   end
 end
 
+function M.has_buffer(buf)
+  return buffers[buf] ~= nil
+end
+
 function M.clear(buf)
   buf = number(buf, vim.api.nvim_get_current_buf())
   local state = buffers[buf]
