@@ -37,12 +37,14 @@ impl Cell {
 
 impl Engine {
     pub(super) fn sync_positions(&mut self, params: &Value) {
-        if let Some(positions) = params["positions"].as_array() {
+        if let Some(positions) = params["positions"].as_array().filter(|p| !p.is_empty()) {
+            let mut cells: std::collections::HashMap<_, _> =
+                self.cells.iter_mut().map(|cell| (cell.id, cell)).collect();
             for pos in positions {
                 let Some(id) = pos["id"].as_u64() else {
                     continue;
                 };
-                let Some(cell) = self.cells.iter_mut().find(|c| c.id == id) else {
+                let Some(cell) = cells.get_mut(&id) else {
                     continue;
                 };
                 let deleted = pos["deleted"] == true;
@@ -52,18 +54,19 @@ impl Engine {
                     self.dirty.insert(cell.buf);
                 }
                 if !cell.deleted {
-                    if cell.begin != point(&pos["begin"])
-                        || cell.end != point(&pos["end"])
-                        || pos["source"]
-                            .as_str()
-                            .is_some_and(|source| cell.source != source)
+                    let begin = point(&pos["begin"]);
+                    let end = point(&pos["end"]);
+                    if cell.begin != begin || cell.end != end {
+                        self.rendered.remove(&cell.id);
+                        cell.begin = begin;
+                        cell.end = end;
+                    }
+                    if let Some(source) = pos["source"]
+                        .as_str()
+                        .filter(|source| *source != cell.source)
                     {
                         self.rendered.remove(&cell.id);
-                    }
-                    cell.begin = point(&pos["begin"]);
-                    cell.end = point(&pos["end"]);
-                    if let Some(source) = pos["source"].as_str() {
-                        cell.source = source.into();
+                        source.clone_into(&mut cell.source);
                     }
                 }
             }
@@ -78,36 +81,45 @@ impl Engine {
         end: [usize; 2],
         source: String,
     ) -> Result<u64> {
+        let exact = |c: &Cell| c.buf == buf && c.begin == begin && c.end == end;
+        let replaces = |c: &Cell| exact(c) || c.buf == buf && c.begin < end && begin < c.end;
         if self
             .cells
             .iter()
-            .any(|c| c.buf == buf && c.begin < end && begin < c.end && c.status == "running")
+            .any(|c| c.status == "running" && replaces(c))
         {
             bail!("Cannot replace a running cell; interrupt it first");
         }
-        let old_id = self
+        let previous = self
             .cells
             .iter()
-            .find(|c| c.buf == buf && c.begin == begin && c.end == end)
-            .map(|c| c.id);
-        let notebook_id = self
-            .cells
-            .iter()
-            .find(|c| Some(c.id) == old_id)
-            .and_then(|c| c.notebook_id.clone());
-        self.cells.retain(|c| {
-            c.buf != buf || !(c.begin < end && begin < c.end) && !(c.begin == begin && c.end == end)
-        });
+            .find(|c| exact(c))
+            .map(|c| (c.id, c.notebook_id.clone()));
+        self.cells.retain(|c| !replaces(c));
         self.prune_requests();
-        if let Some(id) = old_id {
+        Ok(self
+            .append_cell(buf, kernel, begin, end, source, previous)
+            .id)
+    }
+
+    pub(super) fn append_cell(
+        &mut self,
+        buf: u64,
+        kernel: String,
+        begin: [usize; 2],
+        end: [usize; 2],
+        source: String,
+        previous: Option<(u64, Option<String>)>,
+    ) -> &mut Cell {
+        let (id, notebook_id) = if let Some((id, notebook_id)) = previous {
             self.html_assets.remove(&id);
-        }
-        let id = old_id.unwrap_or_else(|| {
+            self.rendered.remove(&id);
+            (id, notebook_id)
+        } else {
             let id = self.next_cell;
             self.next_cell += 1;
-            id
-        });
-        self.rendered.remove(&id);
+            (id, None)
+        };
         self.cells.push(Cell {
             id,
             buf,
@@ -128,7 +140,7 @@ impl Engine {
             elapsed: 0.0,
         });
         self.dirty.insert(buf);
-        Ok(id)
+        self.cells.last_mut().unwrap()
     }
 
     pub(super) fn prune_requests(&mut self) {
