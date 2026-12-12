@@ -412,6 +412,15 @@ local function attach_notebook_otter(bufnr)
       local ok, err = pcall(otter.activate, { "python" }, true, true)
       if vim.treesitter.get_parser == swap then vim.treesitter.get_parser = get_parser end
       if not ok then error(err, 0) end
+      if OtterConfig.buffers.write_to_disk then
+        -- Save hooks on Otter's initial write can strip the blank lines that align diagnostics.
+        local raft = require("otter.keeper").rafts[bufnr]
+        if raft and raft.buffers.python then
+          raft.last_changetick = nil
+          otter.sync_raft(bufnr)
+          vim.api.nvim_buf_call(raft.buffers.python, function() vim.cmd("silent noautocmd update") end)
+        end
+      end
     end
   end)
   require("ipynb.diagnostics").attach(bufnr)
