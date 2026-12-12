@@ -249,7 +249,7 @@ impl Engine {
                 self.kernels
                     .get_mut(id)
                     .context("Kernel unavailable")?
-                    .stdin(&text(&params["value"]))?;
+                    .stdin(params["request"].as_str(), &text(&params["value"]))?;
                 Ok(Value::Null)
             }
             "read" => self.read(params),

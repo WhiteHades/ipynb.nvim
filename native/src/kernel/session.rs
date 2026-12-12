@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 pub(super) struct SessionState {
@@ -15,7 +15,7 @@ pub(super) struct SessionState {
     iopub_ready: bool,
     iopub_last: Option<Instant>,
     pub(super) pending: VecDeque<(String, String)>,
-    pub(super) input_parent: Value,
+    pub(super) input_parent: Option<Value>,
 }
 
 impl SessionState {
@@ -33,7 +33,7 @@ impl SessionState {
             iopub_ready: false,
             iopub_last: None,
             pending: VecDeque::new(),
-            input_parent: json!({}),
+            input_parent: None,
         }
     }
 
@@ -46,7 +46,12 @@ impl SessionState {
         self.iopub_ready = false;
         self.iopub_last = None;
         self.pending.clear();
-        self.input_parent = json!({});
+        self.input_parent = None;
+    }
+
+    pub(super) fn take_input(&mut self, request: Option<&str>) -> Option<Value> {
+        self.input_parent
+            .take_if(|parent| request.is_none() || parent["msg_id"].as_str() == request)
     }
 
     pub(super) fn probe_sent(&mut self, now: Instant) {
@@ -102,7 +107,7 @@ impl SessionState {
             }
         }
         if msg_type == "input_request" {
-            self.input_parent = message.get("header").cloned().unwrap_or_else(|| json!({}));
+            self.input_parent = message.get("header").cloned();
         }
 
         // A kernel_info reply must be followed by a quiet IOPub window before

@@ -57,9 +57,14 @@ impl Engine {
             self.cells.insert(buf, json!(merged));
         }
         if message["event"] == "input" {
+            assert!(message["request"].is_string());
             self.send(
                 "stdin",
-                json!({"kernel":message["kernel"],"value":"answer"}),
+                json!({"kernel":message["kernel"],"request":"stale","value":"wrong"}),
+            );
+            self.send(
+                "stdin",
+                json!({"kernel":message["kernel"],"request":message["request"],"value":"answer"}),
             );
         }
         message

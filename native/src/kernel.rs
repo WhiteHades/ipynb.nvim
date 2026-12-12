@@ -148,11 +148,14 @@ impl Kernel {
         Ok(msg_id)
     }
 
-    /// Reply to the most recent input request.
-    pub fn stdin(&self, value: &str) -> Result<()> {
+    /// A reply from a prompt belongs only to that request.
+    pub fn stdin(&self, request: Option<&str>, value: &str) -> Result<()> {
         self.ensure_open()?;
         self.commands
-            .send(CommandMessage::Input(value.to_string()))
+            .send(CommandMessage::Input(
+                request.map(str::to_owned),
+                value.to_string(),
+            ))
             .context("send stdin reply to kernel worker")?;
         self.notify_worker();
         Ok(())
