@@ -72,7 +72,11 @@ fn initial_positions(
     if protected || positions.len() != sources.len() {
         return None;
     }
-    Some(PositionedSources { sources, positions })
+    Some(PositionedSources {
+        sources,
+        positions,
+        parsed: None,
+    })
 }
 
 impl Engine {
@@ -159,15 +163,10 @@ impl Engine {
             .filter(|cell| cell.buf == buf && !cell.deleted)
             .map(|cell| (cell.id, cell.begin))
             .collect();
-        let positioned = if starts.is_empty() {
-            None
+        let mut positioned = if starts.is_empty() {
+            PositionedSources::default()
         } else {
-            Some(positioned_sources(
-                &mut self.converter,
-                &buffer,
-                &starts,
-                Some(path),
-            )?)
+            positioned_sources(&mut self.converter, &buffer, &starts, Some(path))?
         };
         let mut bindings = serde_json::Map::new();
         for cell in self
@@ -175,11 +174,8 @@ impl Engine {
             .iter()
             .filter(|cell| cell.buf == buf && !cell.deleted)
         {
-            if let (Some(id), Some(positioned), Some(index)) = (
-                &cell.notebook_id,
-                positioned.as_ref(),
-                positioned.as_ref().and_then(|p| p.positions.get(&cell.id)),
-            ) {
+            if let (Some(id), Some(index)) = (&cell.notebook_id, positioned.positions.get(&cell.id))
+            {
                 bindings.insert(
                     index.to_string(),
                     json!({"id":id,"source":positioned.sources[*index]}),
@@ -191,7 +187,9 @@ impl Engine {
         request["text"] = Value::String(buffer);
         request["existing"] = existing.unwrap_or_default();
         request["identities"] = Value::Object(bindings);
-        let mut notebook = self.converter.call(&request)?;
+        let mut notebook = self
+            .converter
+            .call_with_parse(&request, &mut positioned.parsed)?;
         self.preserve_cell_identity(
             &mut notebook,
             &request["existing"],
@@ -203,7 +201,7 @@ impl Engine {
             params["buf"].as_u64().unwrap_or(0),
             None,
             &params["normalized"],
-            positioned.as_ref(),
+            Some(&positioned),
         )?;
         Ok(notebook)
     }
@@ -352,10 +350,7 @@ impl Engine {
                 None => positioned_sources(&mut self.converter, &buffer, &starts, Some(path))?,
             }
         } else {
-            super::matching::PositionedSources {
-                sources: Vec::new(),
-                positions: HashMap::new(),
-            }
+            PositionedSources::default()
         };
         let mut span_rows = vec![None; positioned.sources.len()];
         for (index, span) in spans.into_iter().flatten().enumerate() {

@@ -585,8 +585,7 @@ function M.setup(opts)
   end)
   autocmd({ "BufWritePost", "InsertEnter", "InsertLeave", "TextChanged", "TextChangedI" }, function(ev)
     require("ipynb.markdown").refresh(ev.buf)
-    require("ipynb.native_ui").refresh(ev.buf, ev.event == "TextChanged" or ev.event == "TextChangedI",
-      ev.event ~= "BufWritePost")
+    require("ipynb.native_ui").refresh(ev.buf, ev.event == "TextChanged" or ev.event == "TextChangedI", true)
   end)
   autocmd("InsertEnter", function(ev)
     if pending_otter[ev.buf] then attach_notebook_otter(ev.buf) end

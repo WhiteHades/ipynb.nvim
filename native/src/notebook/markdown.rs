@@ -105,11 +105,11 @@ impl Fast {
     }
 
     /// The result Python would return, or `None` when Python must answer.
-    pub(crate) fn handle(&mut self, request: &Value) -> Option<Value> {
+    pub(crate) fn handle(&mut self, request: &Value, parsed: &mut Option<Value>) -> Option<Value> {
         let op = request["op"].as_str()?;
         let mut answer = || match op {
             "read" => self.read(request),
-            "convert" => self.convert(request),
+            "convert" => self.convert(request, parsed),
             _ => self.save(request),
         };
         if !matches!(op, "read" | "convert" | "jupytext_action") {
@@ -146,12 +146,13 @@ impl Fast {
         let text = self.write_text(&notebook)?;
         let path = path.to_string_lossy();
         let digest = format!("{:x}", Sha256::digest(&data));
-        let metadata = notebook["metadata"].clone();
-        Ok(json!({
-            "notebook": notebook, "metadata": metadata,
+        let mut result = json!({
+            "notebook": null, "metadata": notebook["metadata"],
             "pairs": [{"path": path, "fmt": {"extension": ".ipynb"}, "digest": digest}],
             "config": null, "version": self.version, "text": text, "divergent": [],
-        }))
+        });
+        result["notebook"] = notebook;
+        Ok(result)
     }
 
     fn save(&self, request: &Value) -> R<Value> {
@@ -163,23 +164,30 @@ impl Fast {
         normalize(&mut notebook)?;
         unpaired(&notebook["metadata"])?;
         let path = path.to_string_lossy();
-        let metadata = notebook["metadata"].clone();
-        Ok(json!({
-            "metadata": metadata, "pairs": [{"path": path, "fmt": {"extension": ".ipynb"}}],
-            "config": null, "version": self.version, "writes": [{"path": path, "notebook": notebook}],
-        }))
+        let mut plan = json!({
+            "metadata": notebook["metadata"], "pairs": [{"path": path, "fmt": {"extension": ".ipynb"}}],
+            "config": null, "version": self.version, "writes": [{"path": path}],
+        });
+        plan["writes"][0]["notebook"] = notebook;
+        Ok(plan)
     }
 
-    fn convert(&mut self, request: &Value) -> R<Value> {
+    fn convert(&mut self, request: &Value, parsed: &mut Option<Value>) -> R<Value> {
         let path = match &request["path"] {
             Value::Null => None,
             value => Some(config_free(value)?),
         };
         let text = request["text"].as_str().ok_or(unsupported!())?;
-        let (mut notebook, ranges) = parse_text(text)?;
         if let Some(positions) = request.get("positions") {
-            return positioned(&notebook, &ranges, positions);
+            let (notebook, ranges) = parse_text(text)?;
+            let result = positioned(&notebook, &ranges, positions)?;
+            *parsed = Some(notebook);
+            return Ok(result);
         }
+        let mut notebook = match parsed.take() {
+            Some(notebook) => notebook,
+            None => parse_text(text)?.0,
+        };
         self.assign_ids(
             &mut notebook,
             path.as_deref(),
@@ -189,7 +197,7 @@ impl Fast {
         if !request["existing"].is_null() {
             let mut existing = request["existing"].clone();
             normalize(&mut existing)?;
-            notebook = combine_anchored(&notebook, &existing, &request["identities"])?;
+            notebook = combine_anchored(notebook, existing, &request["identities"])?;
         }
         if path.is_some() {
             drop_text_representation(&mut notebook);
@@ -717,8 +725,8 @@ fn parse_text(text: &str) -> R<(Value, Vec<(Point, Point)>)> {
             Kind::Raw => json!({"id": "", "cell_type": "raw", "source": cell.source, "metadata": cell.metadata}),
         })
         .collect();
-    let notebook =
-        json!({"nbformat": 4, "nbformat_minor": 5, "metadata": metadata, "cells": cells});
+    let mut notebook = json!({"nbformat": 4, "nbformat_minor": 5, "metadata": metadata});
+    notebook["cells"] = Value::Array(cells);
     Ok((notebook, ranges))
 }
 
@@ -1061,7 +1069,6 @@ fn drop_text_representation(notebook: &mut Value) {
 
 /// The source and ordinal of each requested editor position, as `convert_request` returns them.
 fn positioned(notebook: &Value, ranges: &[(Point, Point)], positions: &Value) -> R<Value> {
-    let starts: Vec<Point> = ranges.iter().map(|(first, _)| *first).collect();
     let mut found: Vec<(Value, usize)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for entry in positions.as_array().ok_or(unsupported!())? {
@@ -1077,7 +1084,7 @@ fn positioned(notebook: &Value, ranges: &[(Point, Point)], positions: &Value) ->
             point[0].as_u64().ok_or(unsupported!())? as usize,
             point[1].as_u64().ok_or(unsupported!())? as usize,
         );
-        let ordinal = starts.partition_point(|start| *start <= point);
+        let ordinal = ranges.partition_point(|(start, _)| *start <= point);
         if ordinal == 0 {
             continue;
         }
@@ -1124,26 +1131,30 @@ fn invariant(text: &str) -> String {
 /// `map_outputs_to_inputs`. Its second and third rules scan a Python set, whose order
 /// depends on the interpreter's hash table; a choice between candidates falls back.
 fn map_outputs(inputs: &[Value], outputs: &[Value]) -> R<Vec<Option<usize>>> {
-    let kind = |cell: &Value| cell["cell_type"].as_str().unwrap_or("").to_string();
-    let source = |cell: &Value| cell["source"].as_str().unwrap_or("").to_string();
-    let input_text: Vec<String> = inputs.iter().map(|c| invariant(&source(c))).collect();
-    let output_text: Vec<String> = outputs.iter().map(|c| invariant(&source(c))).collect();
+    fn kind(cell: &Value) -> &str {
+        cell["cell_type"].as_str().unwrap_or_default()
+    }
+    fn source(cell: &Value) -> &str {
+        cell["source"].as_str().unwrap_or_default()
+    }
+    let input_text: Vec<String> = inputs.iter().map(|c| invariant(source(c))).collect();
+    let output_text: Vec<String> = outputs.iter().map(|c| invariant(source(c))).collect();
     let mut map = vec![None; inputs.len()];
-    let mut first_unmatched: HashMap<String, usize> = HashMap::new();
+    let mut used = vec![false; outputs.len()];
+    let mut first_unmatched = HashMap::new();
     for (i, cell) in inputs.iter().enumerate() {
         let k = kind(cell);
-        let from = first_unmatched.get(&k).copied().unwrap_or(0);
+        let from = first_unmatched.get(k).copied().unwrap_or(0);
         for j in from..outputs.len() {
             if kind(&outputs[j]) == k && input_text[i] == output_text[j] {
                 map[i] = Some(j);
+                used[j] = true;
                 first_unmatched.insert(k, j + 1);
                 break;
             }
         }
     }
-    let mut unused: BTreeSet<usize> = (0..outputs.len())
-        .filter(|j| !map.contains(&Some(*j)))
-        .collect();
+    let mut unused: BTreeSet<usize> = (0..outputs.len()).filter(|&j| !used[j]).collect();
     for endswith in [false, true] {
         if unused.is_empty() {
             return Ok(map);
@@ -1203,7 +1214,7 @@ fn jupytext_string<'a>(metadata: &'a Value, key: &str) -> R<Option<&'a str>> {
 }
 
 /// `combine_inputs_with_outputs(inputs, existing, fmt="md:markdown")`.
-fn combine(inputs: &Value, existing: &Value) -> R<Value> {
+fn combine_anchored(mut inputs: Value, mut existing: Value, identities: &Value) -> R<Value> {
     let notebook_filter = jupytext_string(&inputs["metadata"], "notebook_metadata_filter")?;
     let mut metadata = if notebook_filter == Some("-all") {
         existing["metadata"].clone()
@@ -1226,84 +1237,63 @@ fn combine(inputs: &Value, existing: &Value) -> R<Value> {
         Some(_) => return Err(unsupported!()),
         None => {}
     }
-    let cell_filter = jupytext_string(&metadata, "cell_metadata_filter")?.map(String::from);
-    let inputs_cells = inputs["cells"].as_array().unwrap();
-    let outputs = existing["cells"].as_array().ok_or(unsupported!())?;
-    let map = map_outputs(inputs_cells, outputs)?;
-    let mut cells = Vec::with_capacity(inputs_cells.len());
-    for (cell, j) in inputs_cells.iter().zip(map) {
-        let Some(j) = j else {
-            cells.push(cell.clone());
-            continue;
-        };
-        let mut combined = outputs[j].clone();
-        combined["source"] = cell["source"].clone();
-        combined["metadata"] = restore_metadata(
-            &cell["metadata"],
-            &outputs[j]["metadata"],
-            cell_filter.as_deref(),
-            IGNORE_CELL_METADATA,
-        )?;
-        cells.push(combined);
-    }
-    Ok(
-        json!({"cells": cells, "metadata": metadata, "nbformat": existing["nbformat"],
-        "nbformat_minor": existing["nbformat_minor"]}),
-    )
-}
+    let cell_filter = jupytext_string(&metadata, "cell_metadata_filter")?;
+    let cells = inputs["cells"].as_array_mut().unwrap();
+    let outputs = existing["cells"].as_array_mut().ok_or(unsupported!())?;
+    let mut matches = map_outputs(cells, outputs)?;
 
-/// The editor-anchored part of `convert_request`: cells keep the ids the editor knows.
-fn combine_anchored(inputs: &Value, existing: &Value, identities: &Value) -> R<Value> {
-    let mut source = combine(inputs, existing)?;
-    let originals: HashMap<&str, &Value> = existing["cells"]
-        .as_array()
-        .unwrap()
+    // Reserve editor identities before moving any saved cell. A text match can
+    // otherwise take the outputs of a later cell with the same source.
+    let originals: HashMap<_, _> = outputs
         .iter()
-        .filter(|cell| cell["cell_type"] == "code")
-        .filter_map(|cell| Some((cell["id"].as_str()?, cell)))
+        .enumerate()
+        .filter(|(_, cell)| cell["cell_type"] == "code")
+        .filter_map(|(i, cell)| Some((cell["id"].as_str()?, i)))
         .collect();
-    let cell_filter =
-        jupytext_string(&source["metadata"], "cell_metadata_filter")?.map(String::from);
-    let mut anchored = BTreeSet::new();
-    let mut reserved: BTreeSet<String> = BTreeSet::new();
-    let mut ordinal = 0;
-    let input_cells = inputs["cells"].as_array().unwrap();
-    for (index, cell) in input_cells.iter().enumerate() {
-        if cell["cell_type"] != "code" {
-            continue;
-        }
+    let mut reserved = HashMap::new();
+    for (ordinal, (index, cell)) in cells
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| cell["cell_type"] == "code")
+        .enumerate()
+    {
         let identity = &identities[ordinal.to_string()];
-        ordinal += 1;
         if identity.is_null() {
             continue;
         }
         let id = identity["id"].as_str().ok_or(unsupported!())?;
-        let Some(previous) = originals.get(id) else {
+        let Some(&previous) = originals.get(id) else {
             continue;
         };
-        if cell["source"] != identity["source"] || reserved.contains(id) {
+        if cell["source"] != identity["source"] || reserved.insert(id, index).is_some() {
             return Err(unsupported!());
         }
-        let mut combined = (*previous).clone();
-        combined["source"] = cell["source"].clone();
-        combined["metadata"] = restore_metadata(
-            &cell["metadata"],
-            &previous["metadata"],
-            cell_filter.as_deref(),
-            IGNORE_CELL_METADATA,
-        )?;
-        source["cells"][index] = combined;
-        anchored.insert(index);
-        reserved.insert(id.to_string());
+        matches[index] = Some(previous);
     }
-    let cells = source["cells"].as_array_mut().unwrap();
-    for (index, cell) in cells.iter_mut().enumerate() {
-        if !anchored.contains(&index) && cell["id"].as_str().is_some_and(|id| reserved.contains(id))
+    for (index, matched) in matches.iter_mut().enumerate() {
+        if let Some(j) = *matched
+            && let Some(owner) = outputs[j]["id"].as_str().and_then(|id| reserved.get(id))
+            && *owner != index
         {
-            *cell = input_cells[index].clone();
+            *matched = None;
         }
     }
-    Ok(source)
+    for (cell, matched) in cells.iter_mut().zip(matches) {
+        let Some(j) = matched else { continue };
+        let previous = &mut outputs[j];
+        previous["source"] = cell["source"].take();
+        previous["metadata"] = restore_metadata(
+            &cell["metadata"],
+            &previous["metadata"],
+            cell_filter,
+            IGNORE_CELL_METADATA,
+        )?;
+        *cell = previous.take();
+    }
+    let mut result = json!({"cells": null, "metadata": metadata, "nbformat": existing["nbformat"],
+        "nbformat_minor": existing["nbformat_minor"]});
+    result["cells"] = inputs["cells"].take();
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1559,7 +1549,7 @@ mod tests {
             let request = json!({"op": "convert", "text": text, "existing": null, "path": null});
             tally.check(
                 text,
-                fast.handle(&request),
+                fast.handle(&request, &mut None),
                 &mut reference,
                 &request,
                 &BTreeSet::new(),
@@ -1604,7 +1594,7 @@ mod tests {
                 .unwrap_or_default();
             let Some(opened) = tally.check(
                 &format!("read {path}"),
-                fast.handle(&read),
+                fast.handle(&read, &mut None),
                 &mut reference,
                 &read,
                 &on_disk,
@@ -1638,6 +1628,7 @@ mod tests {
                 let positions: Vec<Value> = (0..lines).map(|row| json!([row, [row, 0]])).collect();
                 let request = json!({"op": "convert", "text": text, "existing": null, "path": path,
                     "cache": "positions", "positions": positions});
+                let mut parsed = None;
                 let Some(positioned) = tally.check(
                     &format!(
                         "positions {kind} {path}\n{}",
@@ -1647,7 +1638,7 @@ mod tests {
                             ""
                         }
                     ),
-                    fast.handle(&request),
+                    fast.handle(&request, &mut parsed),
                     &mut reference,
                     &request,
                     &known,
@@ -1675,7 +1666,7 @@ mod tests {
                         json!({"op": "convert", "text": text, "existing": null, "path": path});
                     tally.check(
                         &format!("plain {kind} {path}\n{text}"),
-                        fast.handle(&request),
+                        fast.handle(&request, &mut None),
                         &mut reference,
                         &request,
                         &known,
@@ -1692,7 +1683,7 @@ mod tests {
                             ""
                         }
                     ),
-                    fast.handle(&request),
+                    fast.handle(&request, &mut parsed),
                     &mut reference,
                     &request,
                     &known,
@@ -1702,7 +1693,7 @@ mod tests {
                 let request = json!({"op": "jupytext_action", "path": path, "action": "save", "notebook": converted});
                 tally.check(
                     &format!("save {kind} {path}"),
-                    fast.handle(&request),
+                    fast.handle(&request, &mut parsed),
                     &mut reference,
                     &request,
                     &known,

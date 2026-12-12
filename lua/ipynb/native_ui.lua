@@ -505,6 +505,7 @@ function M.positions(buf)
 end
 
 function M.with_positions(buf, callback)
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
   local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local marks = vim.api.nvim_buf_get_extmarks(buf, position_ns, 0, -1, { details = true })
   local views = {}
@@ -512,7 +513,7 @@ function M.with_positions(buf, callback)
     views[#views + 1] = { win = win, view = vim.api.nvim_win_call(win, vim.fn.winsaveview) }
   end
   local ok, err = xpcall(callback, debug.traceback)
-  if valid_buf(buf) and (#marks > 0 or #views > 0) then
+  if valid_buf(buf) and vim.api.nvim_buf_get_changedtick(buf) ~= tick and (#marks > 0 or #views > 0) then
     local after = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     -- Replay minimal edits on a shadow buffer to preserve anchors and editor views.
     local shadow = vim.api.nvim_create_buf(false, true)
@@ -564,10 +565,14 @@ function M.with_positions(buf, callback)
         local view = item.view
         if view.curswant < 2147483647 then view.curswant = view.curswant + cursor[2] - view.col end
         view.lnum, view.col, view.topline = cursor[1] + 1, cursor[2], topline[1] + 1
-        vim.api.nvim_win_call(item.win, function() vim.fn.winrestview(view) end)
       end
     end
     vim.api.nvim_buf_delete(shadow, { force = true })
+  end
+  for _, item in ipairs(views) do
+    if valid_win(item.win) and vim.api.nvim_win_get_buf(item.win) == buf then
+      vim.api.nvim_win_call(item.win, function() vim.fn.winrestview(item.view) end)
+    end
   end
   if not ok then error(err) end
 end
