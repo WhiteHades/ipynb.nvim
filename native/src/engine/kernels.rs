@@ -30,10 +30,8 @@ impl Engine {
     }
 
     fn python_specification(&self, python: &str, display: &str) -> Result<PathBuf> {
-        let path = self
-            .assets
-            .path()
-            .join(format!("python-{}.json", uuid::Uuid::new_v4()));
+        // Kernel::start reads the spec before returning. Restarts use the parsed copy.
+        let path = self.assets.path().join("python.json");
         std::fs::write(
             &path,
             serde_json::to_vec(&json!({
@@ -74,7 +72,7 @@ impl Engine {
         } else {
             let mut id = name.to_owned();
             let mut index = 1;
-            while self.kernel_names.contains_key(&id) {
+            while self.kernel_details.contains_key(&id) {
                 id = format!("{name}({index})");
                 index += 1;
             }
@@ -140,7 +138,6 @@ impl Engine {
             if let Some(language) = kernel.language() {
                 self.languages.insert(id.clone(), language.to_owned());
             }
-            self.kernel_names.insert(id.clone(), name.to_owned());
             self.kernel_details.insert(
                 id.clone(),
                 json!({
@@ -154,6 +151,11 @@ impl Engine {
         if let Some(previous) = params["replace"]
             .as_str()
             .filter(|old| !self.kernels.contains_key(*old))
+            .filter(|old| {
+                self.attached
+                    .get(&buf)
+                    .is_some_and(|ids| ids.iter().any(|id| id == old))
+            })
         {
             for (attached_buf, ids) in &mut self.attached {
                 if !ids.iter().any(|kernel| kernel == previous) {
@@ -187,15 +189,30 @@ impl Engine {
                 self.dirty.insert(buf);
             }
         }
+        self.prune_kernel_details(buf);
         self.events
             .push(json!({"event":"state", "state":self.state()}));
         Ok(json!(id))
+    }
+
+    fn prune_kernel_details(&mut self, buf: u64) {
+        self.languages.remove(&format!("saved:{buf}"));
+        // Stopped kernels still identify saved outputs until their last buffer detaches.
+        let attached: BTreeSet<_> = self.attached.values().flatten().collect();
+        self.kernel_details.retain(|id, _| {
+            if attached.contains(id) {
+                return true;
+            }
+            self.languages.remove(id);
+            false
+        });
     }
 
     pub(super) fn deinit(&mut self, buf: u64) -> Result<Value> {
         let detached = self.attached.remove(&buf).unwrap_or_default();
         self.cells.retain(|c| c.buf != buf);
         self.prune_requests();
+        self.prune_kernel_details(buf);
         for id in detached {
             if !self.attached.values().any(|ids| ids.contains(&id))
                 && let Some(kernel) = self.kernels.remove(&id)
