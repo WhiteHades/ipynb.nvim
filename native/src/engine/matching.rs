@@ -6,14 +6,14 @@ use std::path::Path;
 use super::{Cell, Engine, SourceComparison, text};
 use crate::notebook::{self, Converter};
 
-pub(super) fn comparison_sources(
+pub(super) fn comparison_sources<'a>(
     cells: &[&Cell],
-    notebook_cells: &[Value],
+    notebook_cells: impl IntoIterator<Item = &'a Value>,
     languages: &HashMap<String, String>,
 ) -> SourceComparison {
     let mut comparison = BTreeMap::<String, Vec<String>>::new();
     let notebook_sources: Vec<String> = notebook_cells
-        .iter()
+        .into_iter()
         .filter(|cell| cell["cell_type"] == "code")
         .map(|cell| text(&cell["source"]))
         .collect();
@@ -41,10 +41,11 @@ fn same_source(left: &str, right: &str, language: &str, normalized: &Value) -> O
     Some(sources.get(left)? == sources.get(right)?)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct PositionedSources {
     pub(super) sources: Vec<String>,
     pub(super) positions: HashMap<u64, usize>,
+    pub(super) parsed: Option<Value>,
 }
 
 pub(super) fn positioned_sources(
@@ -62,20 +63,28 @@ pub(super) fn positioned_sources(
             bail!("Output position is outside a UTF-8 boundary");
         }
     }
-    let converted = converter.call(&json!({
-        "op": "convert",
-        "text": buffer,
-        "existing": null,
-        "path": path,
-        "cache": "positions",
-        "positions": starts,
-    }))?;
-    let sources = serde_json::from_value(converted["sources"].clone())
+    let mut parsed = None;
+    let mut converted = converter.call_with_parse(
+        &json!({
+            "op": "convert",
+            "text": buffer,
+            "existing": null,
+            "path": path,
+            "cache": "positions",
+            "positions": starts,
+        }),
+        &mut parsed,
+    )?;
+    let sources = serde_json::from_value(converted["sources"].take())
         .context("Notebook sources are required")?;
-    let positions: Vec<(u64, usize)> = serde_json::from_value(converted["positions"].clone())
+    let positions: Vec<(u64, usize)> = serde_json::from_value(converted["positions"].take())
         .context("Notebook cell positions are required")?;
     let positions = positions.into_iter().collect();
-    Ok(PositionedSources { sources, positions })
+    Ok(PositionedSources {
+        sources,
+        positions,
+        parsed,
+    })
 }
 
 impl Engine {
@@ -101,7 +110,6 @@ impl Engine {
             .context("Notebook cells must be an array")?;
         let buffer_sources = positioned.map_or(&[][..], |positioned| positioned.sources.as_slice());
         let positions = positioned.map(|positioned| &positioned.positions);
-        let comparison = comparison_sources(&cells, nb_cells, &self.languages);
         let code_cells: Vec<_> = nb_cells
             .iter()
             .enumerate()
@@ -114,8 +122,8 @@ impl Engine {
                 .iter()
                 .zip(&code_cells)
                 .all(|(current, (_, saved))| current == saved);
-        let mut assigned = BTreeSet::new();
-        let mut matches = Vec::new();
+        let mut assigned = vec![false; nb_cells.len()];
+        let mut matches = Vec::with_capacity(cells.len());
         for cell in &cells {
             if positioned.is_some_and(|positioned| !positioned.positions.contains_key(&cell.id)) {
                 bail!(
@@ -130,37 +138,40 @@ impl Engine {
                 .unwrap_or("python");
             let equal = |left: &str, right: &str| -> Result<bool> {
                 same_source(left, right, language, normalized)
-                    .ok_or_else(|| SourceComparison(comparison.0.clone()).into())
+                    .ok_or_else(|| comparison_sources(&cells, &*nb_cells, &self.languages).into())
             };
             let positional = positions
                 .and_then(|positions| positions.get(&cell.id))
                 .filter(|_| aligned)
                 .copied();
-            let exact =
-                positional.is_none() && code_cells.iter().any(|(_, source)| source == &cell.source);
-            let mut candidates = Vec::new();
-            for (ordinal, (index, source)) in code_cells.iter().enumerate() {
-                if positional.is_some_and(|position| position != ordinal) {
+            let candidates = match positional {
+                Some(i) => code_cells
+                    .get(i)
+                    .map(std::slice::from_ref)
+                    .unwrap_or_default(),
+                None => &code_cells[..],
+            };
+            let exact = candidates.iter().any(|(_, source)| source == &cell.source);
+            let mut matched = None;
+            for (index, source) in candidates {
+                if exact && source != &cell.source || !equal(source, &cell.source)? {
                     continue;
                 }
-                if exact && source != &cell.source {
-                    continue;
+                if matched.is_some() || assigned[*index] {
+                    bail!(
+                        "Ambiguous notebook cell for output at line {}; file was not changed",
+                        cell.begin[0] + 1
+                    );
                 }
-                if equal(source, &cell.source)? {
-                    candidates.push(*index);
-                }
+                matched = Some(*index);
             }
-            let index = match candidates.as_slice() {
-                [index] if assigned.insert(*index) => *index,
-                [] => bail!(
+            let index = matched.with_context(|| {
+                format!(
                     "No notebook cell matches output at line {}; file was not changed",
                     cell.begin[0] + 1
-                ),
-                _ => bail!(
-                    "Ambiguous notebook cell for output at line {}; file was not changed",
-                    cell.begin[0] + 1
-                ),
-            };
+                )
+            })?;
+            assigned[index] = true;
             matches.push(index);
         }
         let mut changed = false;
@@ -177,8 +188,9 @@ impl Engine {
                 }
                 notebook::split_output(output);
             }
-            changed |= nb["outputs"] != json!(outputs) || nb["execution_count"] != cell.count;
-            nb["outputs"] = json!(outputs);
+            let outputs = Value::Array(outputs);
+            changed |= nb["outputs"] != outputs || nb["execution_count"] != cell.count;
+            nb["outputs"] = outputs;
             nb["execution_count"] = cell.count.clone();
         }
         Ok(changed)
@@ -226,16 +238,11 @@ impl Engine {
             })
             .map(|cell| text(&cell["source"]))
             .collect();
-        let mut compared: Vec<Value> = originals
-            .iter()
-            .map(|cell| without_outputs(cell))
-            .collect::<Result<_>>()?;
-        compared.extend(
-            nb_cells
-                .iter()
-                .map(|cell| json!({"cell_type":cell["cell_type"],"source":cell["source"]})),
+        let comparison = comparison_sources(
+            &cells,
+            originals.iter().copied().chain(nb_cells.iter()),
+            &self.languages,
         );
-        let comparison = comparison_sources(&cells, &compared, &self.languages);
         for nb in nb_cells
             .iter_mut()
             .filter(|cell| cell["cell_type"] == "code")
@@ -315,15 +322,4 @@ impl Engine {
         }
         Ok(())
     }
-}
-
-fn without_outputs(cell: &Value) -> Result<Value> {
-    Ok(Value::Object(
-        cell.as_object()
-            .context("Notebook cell must be an object")?
-            .iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "outputs" | "execution_count"))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    ))
 }

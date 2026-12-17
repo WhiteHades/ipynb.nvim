@@ -42,9 +42,23 @@ impl Converter {
     }
 
     pub fn call(&mut self, request: &Value) -> Result<Value> {
-        if let Some(result) = self.markdown().and_then(|fast| fast.handle(request)) {
+        self.call_with_parse(request, &mut None)
+    }
+
+    /// A save queries positions and converts the same buffer. Keep the parse
+    /// local to that save so no later edit can reuse it.
+    pub fn call_with_parse(
+        &mut self,
+        request: &Value,
+        parsed: &mut Option<Value>,
+    ) -> Result<Value> {
+        if let Some(result) = self
+            .markdown()
+            .and_then(|fast| fast.handle(request, parsed))
+        {
             return Ok(result);
         }
+        *parsed = None;
         self.call_with_timeout(request, Duration::from_secs(20))
     }
 
