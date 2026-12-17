@@ -11,7 +11,20 @@
   <a href="https://jupyter.org/"><img src="https://img.shields.io/badge/Jupyter-notebooks-F37626?logo=jupyter&logoColor=white" alt="Jupyter notebooks"></a>
 </p>
 
-<p align="center"><a href="assets/notebook.png"><img src="assets/notebook.png" alt="Python cells, text output, and a plot in a fullscreen notebook" width="900"></a></p>
+<p align="center">
+  <a href="assets/orbits.mp4?raw=true">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset="assets/orbits.avif">
+      <img src="assets/notebook.png" alt="Run Python cells in Neovim and open the resulting plot" width="900">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="assets/orbits.mp4?raw=true">Download demo with sound (36 s, MP4)</a> ·
+  <a href="assets/orbits.ipynb">Try the notebook</a> ·
+  <a href="assets/notebook.png">View screenshot</a>
+</p>
 
 ## Install
 
