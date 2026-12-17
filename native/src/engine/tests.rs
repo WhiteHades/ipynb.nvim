@@ -895,6 +895,16 @@ fn repeated_preview_after_line_deletion_keeps_one_identity() -> Result<()> {
     engine.cells[1].begin = [5, 0];
     engine.cells[1].end = [5, 0];
     engine.dispatch("preview", &params)?;
+    engine.cells[1].deleted = true;
+    engine.write(&json!({"buf":1,"path":path,"text":buffer.split_once("\n\n").unwrap().0}))?;
+    assert_eq!(
+        notebook::read_json(&path)?["cells"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    engine.cells[1].deleted = false;
     for _ in 0..2 {
         engine.write(&json!({"buf":1,"path":path,"text":buffer}))?;
         assert_eq!(notebook::read_json(&path)?["cells"], original["cells"]);

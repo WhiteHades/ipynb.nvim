@@ -145,6 +145,41 @@ impl Engine {
         self.jupytext(params, "save")
     }
 
+    // Undo restores the editor anchor and output, but a saved deletion also
+    // removed the cell's identity and hidden metadata from the disk notebook.
+    fn restore_undone_cells(&mut self, buf: u64, existing: &mut Value) {
+        if self.deleted_metadata.is_empty() && !self.cells.iter().any(|c| c.buf == buf && c.deleted)
+        {
+            return;
+        }
+        let Some(saved) = existing["cells"].as_array_mut() else {
+            return;
+        };
+        let originals: HashMap<_, _> = saved
+            .iter()
+            .filter_map(|c| Some((c["id"].as_str()?, &c["metadata"])))
+            .collect();
+        let mut restored = Vec::new();
+        for cell in self.cells.iter().filter(|c| c.buf == buf) {
+            let Some(id) = cell.notebook_id.as_deref() else {
+                continue;
+            };
+            if let Some(&metadata) = originals.get(id) {
+                if cell.deleted {
+                    self.deleted_metadata.insert(cell.id, metadata.clone());
+                } else {
+                    self.deleted_metadata.remove(&cell.id);
+                }
+            } else if !cell.deleted
+                && let Some(metadata) = self.deleted_metadata.get(&cell.id)
+            {
+                restored.push(json!({"cell_type":"code","id":id,"metadata":metadata,
+                    "source":cell.source,"outputs":[],"execution_count":null}));
+            }
+        }
+        saved.extend(restored);
+    }
+
     pub(super) fn current_notebook(&mut self, params: &Value) -> Result<Value> {
         let path = Self::path(params)?;
         let source = params["origin"]
@@ -152,13 +187,15 @@ impl Engine {
             .map(Path::new)
             .filter(|origin| origin.is_file())
             .unwrap_or(path);
+        let buf = params["buf"].as_u64().unwrap_or(0);
         let existing = if source.is_file() && std::fs::metadata(source)?.len() > 0 {
-            Some(self.read_compatible_notebook(source)?)
+            let mut existing = self.read_compatible_notebook(source)?;
+            self.restore_undone_cells(buf, &mut existing);
+            Some(existing)
         } else {
             None
         };
         let buffer = text(&params["text"]);
-        let buf = params["buf"].as_u64().unwrap_or(0);
         let starts: Vec<_> = self
             .cells
             .iter()

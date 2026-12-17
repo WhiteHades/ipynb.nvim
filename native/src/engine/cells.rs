@@ -148,6 +148,7 @@ impl Engine {
         self.requests.retain(|_, id| live.contains(id));
         self.rendered.retain(|id| live.contains(id));
         self.html_assets.retain(|id, _| live.contains(id));
+        self.deleted_metadata.retain(|id, _| live.contains(id));
     }
 
     pub(super) fn execute_cell(&mut self, id: u64) -> Result<()> {
