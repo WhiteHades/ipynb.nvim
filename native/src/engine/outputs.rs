@@ -211,8 +211,9 @@ impl Engine {
             }
         }
         self.rendered.extend(fresh);
-        self.events
-            .push(json!({"event":"cells", "buf":buf, "order":order, "cells":views}));
+        let mut event = json!({"event":"cells", "buf":buf, "order":order});
+        event["cells"] = Value::Array(views);
+        self.events.push(event);
         Ok(())
     }
 }

@@ -904,6 +904,12 @@ fn repeated_preview_after_line_deletion_keeps_one_identity() -> Result<()> {
     let id = engine.cells[0].id;
     assert!(engine.dispatch("preview", &params).is_err());
     assert_eq!(engine.cells[0].id, id);
+    engine.cells[1].status = "running";
+    assert!(
+        engine
+            .new_cell(1, "python3".into(), [6, 0], [6, 0], String::new())
+            .is_err()
+    );
     Ok(())
 }
 

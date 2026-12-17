@@ -1,6 +1,7 @@
 use anyhow::Result;
 use base64::Engine as _;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -148,15 +149,15 @@ impl Engine {
                     )
                 }),
             };
-            let rendered = render_control_chars(&strip_ansi(&body));
-            let body_lines: Vec<_> = rendered
-                .trim_end_matches('\n')
-                .split('\n')
-                .map(str::to_owned)
-                .collect();
-            // Text segments point into `lines` instead of repeating the text.
-            segments.push(json!({"kind":"text","first":lines.len(),"count":body_lines.len()}));
-            lines.extend(body_lines);
+            let body = strip_ansi(&body);
+            let text = if body.contains(['\r', '\x08']) {
+                Cow::Owned(render_control_chars(&body))
+            } else {
+                body
+            };
+            let first = lines.len();
+            lines.extend(text.trim_end_matches('\n').split('\n').map(str::to_owned));
+            segments.push(json!({"kind":"text","first":first,"count":lines.len()-first}));
         }
         Ok(
             json!({"id":cell.id,"buf":cell.buf,"kernel":cell.kernel,"begin":cell.begin,"end":cell.end,
@@ -167,11 +168,10 @@ impl Engine {
     }
 }
 
-fn strip_ansi(text: &str) -> String {
+fn strip_ansi(text: &str) -> Cow<'_, str> {
     static ANSI: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     ANSI.get_or_init(|| regex::Regex::new(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])").unwrap())
         .replace_all(text, "")
-        .into_owned()
 }
 
 pub(super) fn render_control_chars(text: &str) -> String {

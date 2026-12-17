@@ -296,7 +296,7 @@ impl Engine {
         reset: bool,
     ) -> Result<Vec<Value>> {
         let path = Self::path(params)?;
-        let (notebook, read_digest) = if params["notebook"].is_object() {
+        let (mut notebook, read_digest) = if params["notebook"].is_object() {
             (params["notebook"].clone(), None)
         } else {
             match self.read_cache.take() {
@@ -379,7 +379,7 @@ impl Engine {
             self.read_cache = None;
         }
         for nb in notebook["cells"]
-            .as_array()
+            .as_array_mut()
             .context("Notebook cells missing")?
         {
             if nb["cell_type"] != "code" {
@@ -410,18 +410,20 @@ impl Engine {
             if end >= lines.len() {
                 bail!("Saved cell extends outside the notebook buffer");
             }
-            offset = end + 1;
-            let id = self.new_cell(
-                buf,
-                kernel.clone(),
-                [start, 0],
-                [end, code.last().unwrap().len()],
-                source,
-            )?;
-            let cell = self.cells.iter_mut().find(|c| c.id == id).unwrap();
+            let finish = [end, code.last().unwrap().len()];
+            // After reset, ordered spans cannot replace any existing cell.
+            let cell = if reset && start >= offset {
+                self.append_cell(buf, kernel.clone(), [start, 0], finish, source, None)
+            } else {
+                self.new_cell(buf, kernel.clone(), [start, 0], finish, source)?;
+                self.cells.last_mut().unwrap()
+            };
+            offset = offset.max(end + 1);
             cell.notebook_id = nb["id"].as_str().map(str::to_owned);
-            cell.outputs = nb["outputs"].as_array().cloned().unwrap_or_default();
-            cell.count = nb["execution_count"].clone();
+            if let Value::Array(outputs) = nb["outputs"].take() {
+                cell.outputs = outputs;
+            }
+            cell.count = nb["execution_count"].take();
             cell.status = imported_status(&cell.count);
             cell.old = true;
             cell.success = !cell.outputs.iter().any(|o| o["output_type"] == "error");
