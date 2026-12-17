@@ -249,13 +249,13 @@ return function(state, rich)
       expanded = cell.ui.expanded,
       output_toggle_hint = function() return output_toggle_hint(cell.buf, context) end,
     }
-    local lines, _, more_rows = rich.render_body(cell, shape, cell.buf, win, true)
+    local lines, more_row = rich.render_body(cell, shape, cell.buf, win, true)
     cell.ui.mouse_more = nil
     cell.ui.virt_more = false
-    if more_rows and more_rows[1] then
+    if more_row then
       cell.ui.virt_more = true
       toggle_hint = context and context.output_toggle_hint or output_toggle_hint(cell.buf, context)
-      cell.ui.mouse_more = { win = win, row = more_rows[1] }
+      cell.ui.mouse_more = { win = win, row = more_row + 1 }
     end
     local virt_lines = { { { string.rep(" ", width), "Normal" } } }
     for index, line in ipairs(lines) do
@@ -264,7 +264,6 @@ return function(state, rich)
         and { { "│", rich.border_group(cell) }, { line:sub(4, -4), group }, { "│", rich.border_group(cell) } }
         or { { line, group } }
     end
-    if cell.ui.mouse_more then cell.ui.mouse_more.row = cell.ui.mouse_more.row + 1 end
     local mark_options = { virt_lines = virt_lines, strict = false }
     if cell.ui.virt_mark then mark_options.id = cell.ui.virt_mark end
     cell.ui.virt_mark = vim.api.nvim_buf_set_extmark(cell.buf, output_ns, anchor.line, 0, mark_options)
@@ -435,6 +434,8 @@ return function(state, rich)
     if state.options.output_show_more and not cropped and #lines > height then
       win_config.footer = { { (" 󰁅 %d More Lines "):format(#lines - height), "IpynbOutputFooter" } }
       win_config.footer_pos = "left"
+    elseif float and valid_win(float.win) then
+      win_config.footer = ""
     end
 
     if float and valid_win(float.win) then
@@ -532,15 +533,9 @@ return function(state, rich)
   end
 
   function M.leave(cell)
-    local float = cell.ui.float
-    if not float then return false end
-    local source = float.source_win
-    if state.options.virt_text_output then
-      cell.ui.expanded = true
-      M.close_float(cell, false)
-      M.show_virtual(cell, true)
-    end
-    if valid_win(source) then vim.api.nvim_set_current_win(source) end
+    if not M.close_float(cell, true) then return false end
+    cell.ui.expanded = state.options.virt_text_output
+    if cell.ui.expanded then M.show_virtual(cell, true) end
     return true
   end
 

@@ -225,7 +225,7 @@ return function(state)
   end
 
   local function replay_controls(text)
-    if not text:find("[\r\b]") then return text:gsub("\r\n", "\n") end
+    if not text:find("[\r\b]") then return text end
     local rows, row, col = { {} }, 1, 1
     text = text:gsub("\r\n", "\n")
     for char in text:gmatch("[\0-\127\194-\244][\128-\191]*") do
@@ -320,15 +320,6 @@ return function(state)
     result[#result + 1] = line:sub(first)
   end
 
-  local function wrap_lines(lines, width)
-    if not state.options.wrap_output or width < 1 then return lines end
-    local result = {}
-    -- Width settings, including setcellwidths(), can change between renders.
-    local widths = {}
-    for _, value in ipairs(lines) do wrap_line(tostring(value), width, result, widths) end
-    return result
-  end
-
   local function more_lines_line(count, hint, width)
     local label = ("󰁅 %d More lines"):format(count)
     if not hint or hint == "" then return label end
@@ -341,32 +332,14 @@ return function(state)
     return take_display_width("…" .. compact_hint, width)
   end
 
-  local function truncate_lines(lines, hint, width)
-    local maximum = math.max(1, number(state.options.virt_text_max_lines, 10002) - 2)
-    if #lines <= maximum then return lines end
-    if type(hint) == "function" then hint = hint() end
-    if state.options.virt_text_truncate == "top" and maximum > 2 then
-      local result = { lines[1], more_lines_line(#lines - maximum, hint, width) }
-      for index = #lines - maximum + 3, #lines do result[#result + 1] = lines[index] end
-      return result, 2
-    end
-    local result = {}
-    for index = 1, maximum - 1 do result[#result + 1] = lines[index] end
-    result[#result + 1] = more_lines_line(#lines - maximum + 1, hint, width)
-    return result, #result
-  end
-
   local function text_lines(segment, cell)
     if segment.first and type(cell.data.lines) == "table" then
-      return vim.list_slice(cell.data.lines, segment.first + 1, segment.first + segment.count)
+      return cell.data.lines, segment.first + 1, segment.first + segment.count
     end
     local value = segment.lines or segment.text or {}
-    if type(value) == "table" then
-      local result = {}
-      for _, line in ipairs(value) do result[#result + 1] = tostring(line) end
-      return result
-    end
-    return vim.split(replay_controls(tostring(value)), "\n", { plain = true })
+    if type(value) == "table" then value = table.concat(vim.tbl_map(tostring, value), "\n") end
+    local lines = vim.split(replay_controls(tostring(value)), "\n", { plain = true })
+    return lines, 1, #lines
   end
 
   local function segments(cell)
@@ -379,6 +352,40 @@ return function(state)
       end
     end
     return result
+  end
+
+  -- Count wrapped text across the whole cell. Images keep their place between captions.
+  local function content(cell, width)
+    local rows, widths, images = {}, {}, 0
+    local limit = number(state.options.limit_output_chars, 1000000)
+    local remaining = math.max(0, limit)
+    for _, segment in ipairs(segments(cell)) do
+      if segment.kind == "image" then
+        rows[#rows + 1], images = segment, images + 1
+      elseif remaining >= 0 then
+        local lines, first, last = text_lines(segment, cell)
+        for index = first, last do
+          local line = lines[index]
+          if limit > 0 then
+            local count = line:find("[\128-\255]") and vim.fn.strchars(line) or #line
+            if index > first then remaining = remaining - 1 end
+            if count > remaining then
+              line = remaining > 0 and vim.fn.strcharpart(line, 0, remaining) or nil
+            end
+            remaining = remaining - count
+          end
+          if line then
+            if state.options.wrap_output then wrap_line(line, width, rows, widths)
+            else rows[#rows + 1] = line end
+          end
+          if remaining < 0 then
+            rows[#rows + 1] = ("...truncated to %d chars"):format(limit)
+            break
+          end
+        end
+      end
+    end
+    return rows, #rows - images
   end
 
   local function pad(line, width)
@@ -397,14 +404,17 @@ return function(state)
     local api = M.provider()
     local records = M.image_records(cell, kind)
     local body = {}
-    local more_rows = {}
-    local remaining = number(state.options.limit_output_chars, 1000000)
-    local image_index = 0
+    local more_row
+    local image_index, ordinal = 0, 0
     local inset = virtual and shape.width >= 4 and 1 or 0
     local content_width = math.max(1, shape.width - inset * 2)
 
-    for _, segment in ipairs(segments(cell)) do
-      if segment.kind == "image" then
+    local rows, count = content(cell, content_width)
+    local maximum = math.max(1, number(state.options.virt_text_max_lines, 10002) - 2)
+    local hidden = virtual and not shape.expanded and count > maximum and count - maximum + 1 or 0
+    local first = state.options.virt_text_truncate == "top" and maximum > 2 and 2 or maximum
+    for _, segment in ipairs(rows) do
+      if type(segment) == "table" then
         local location = state.options.image_location
         local allowed = location == "both" or (virtual and location == "virt") or (not virtual and location == "float")
         if allowed and type(segment.path) == "string" and segment.path ~= "" then
@@ -441,21 +451,15 @@ return function(state)
           end
         end
       else
-        local lines = text_lines(segment, cell)
-        local joined = replay_controls(table.concat(lines, "\n"))
-        if state.options.limit_output_chars and state.options.limit_output_chars > 0 then
-          if #joined > remaining then
-            joined = joined:sub(1, remaining) .. ("\n...truncated to %d chars"):format(state.options.limit_output_chars)
-          end
-          remaining = math.max(0, remaining - #joined)
+        ordinal = ordinal + 1
+        if ordinal < first or ordinal >= first + hidden then
+          body[#body + 1] = segment
+        elseif ordinal == first then
+          local hint = shape.output_toggle_hint
+          if type(hint) == "function" then hint = hint() end
+          body[#body + 1] = more_lines_line(hidden, hint, content_width)
+          more_row = #body + 1
         end
-        lines = wrap_lines(vim.split(joined, "\n", { plain = true }), content_width)
-        if virtual and not shape.expanded then
-          local more_row
-          lines, more_row = truncate_lines(lines, shape.output_toggle_hint, content_width)
-          if more_row then more_rows[#more_rows + 1] = #body + more_row + 1 end
-        end
-        vim.list_extend(body, lines)
       end
     end
 
@@ -476,7 +480,7 @@ return function(state)
         .. (shape.width > 0 and "╯" or "")
     end
     shape.virtual_height = #lines + (virtual and (shape.padding_top or 0) or 0)
-    return lines, records, more_rows
+    return lines, more_row
   end
 
   local function open_path(path, command)
