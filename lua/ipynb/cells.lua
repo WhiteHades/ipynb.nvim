@@ -137,23 +137,15 @@ function M.executable(bufnr, force)
   return spans
 end
 
-local function cells()
+function M.current()
+  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
   local parser = vim.treesitter.get_parser(0, "markdown")
   local tree = parser:parse()[1]
   local query = vim.treesitter.query.parse("markdown", "(fenced_code_block) @cell")
-  local result = {}
-  for _, node in query:iter_captures(tree:root(), 0) do
+  for _, node in query:iter_captures(tree:root(), 0, row, row + 1) do
     local first, _, last, col = node:range()
     if col > 0 then last = last + 1 end
-    result[#result + 1] = { first = first, last = last }
-  end
-  return result
-end
-
-function M.current()
-  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
-  for _, cell in ipairs(cells()) do
-    if row >= cell.first and row < cell.last then return cell end
+    if row >= first and row < last then return { first = first, last = last } end
   end
 end
 

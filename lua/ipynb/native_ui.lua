@@ -475,6 +475,7 @@ function M.sync(buf, cells, ids)
   end
   table.sort(order, function(left, right) return position_before(positions[left], positions[right]) end)
   state.order, state.by_begin, state.sorted_tick = order, nil, tick
+  state.navigation = nil
   state.header_revision = (state.header_revision or 0) + 1
   if #order == 0 then
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do rich.image_canvas(win, false) end
@@ -606,17 +607,63 @@ function M.cell_header(cell)
     status = cell.data.status, success = cell.data.success, old = cell.data.old, group = rich.border_group(cell) }
 end
 
--- Of the cells that start on one row, the one that starts furthest right shows that row's header.
-function M.owns_header(buf, cell, row)
-  local state = buffers[buf]
+local function index_begins(state)
   if not state.by_begin then
     state.by_begin = {}
     for _, item in pairs(state.by_id) do state.by_begin[item.ui.begin_mark] = item end
   end
+  return state.by_begin
+end
+
+function M.navigate(name, count)
+  local buf = vim.api.nvim_get_current_buf()
+  local state = buffers[buf]
+  if not state or #state.order == 0 then return end
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  local starts = state.navigation
+  if not starts or starts.tick ~= tick then
+    starts = { tick = tick }
+    local by_begin = index_begins(state)
+    -- Extmarks arrive in document order, including after a move or undo.
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, position_ns, 0, -1, {})) do
+      local cell = by_begin[mark[1]]
+      if cell then
+        local pos = { line = mark[2], col = mark[3] }
+        if not deleted(cell, pos) then
+          starts[#starts + 1], starts.last = pos, cell
+        end
+      end
+    end
+    state.navigation = starts
+  end
+  if #starts == 0 then return end
+  if name ~= "IpynbGoto" then
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    local pos = { line = cursor[1] - 1, col = cursor[2] }
+    local low, high = 0, #starts
+    while low < high do
+      local mid = math.ceil((low + high) / 2)
+      if position_at_or_before(starts[mid], pos) then low = mid else high = mid - 1 end
+    end
+    if name == "IpynbPrev" then count = -count end
+    if low == 0 and count <= 0 then low = 1 end
+    if low == #starts and count < 0 then
+      local _, last = current_positions(starts.last)
+      if last and position_before(last, pos) then low = low + 1 end
+    end
+    count = low + count
+  end
+  local target = starts[(count - 1) % #starts + 1]
+  vim.api.nvim_win_set_cursor(0, { target.line + 1, target.col })
+end
+
+-- Of the cells that start on one row, the one that starts furthest right shows that row's header.
+function M.owns_header(buf, cell, row)
+  local by_begin = index_begins(buffers[buf])
   local mine = extmark_position(buf, cell.ui.begin_mark)
   if not mine then return false end
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, position_ns, { row + 1, 0 }, { row + 1, -1 }, {})) do
-    local other = state.by_begin[mark[1]]
+    local other = by_begin[mark[1]]
     if other and other ~= cell and mark[3] >= mine.col and current_positions(other) then return false end
   end
   return true
