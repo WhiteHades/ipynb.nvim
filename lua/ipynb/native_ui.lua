@@ -137,7 +137,7 @@ local function public_cell(cell)
   if begin_pos and end_pos then
     value.deleted = false
     value.begin, value["end"] = array_position(begin_pos), array_position(end_pos)
-    value.source = source_text(cell.buf, begin_pos, end_pos)
+    value.source = cell.ui.argument or source_text(cell.buf, begin_pos, end_pos)
   end
   return value
 end
@@ -484,6 +484,17 @@ function M.sync(buf, cells, ids)
   return true, changed_any, missing, persisted
 end
 
+-- An Ex argument has no source range to read back on reevaluation.
+function M.set_argument(buf, id, source)
+  local cell = find_cell(id, buf)
+  if cell then cell.ui.argument = source end
+end
+
+function M.is_preview(buf, id)
+  local cell = find_cell(id, buf)
+  return cell and type(cell.data.kernel) == "string" and vim.startswith(cell.data.kernel, "saved:")
+end
+
 function M.positions(buf)
   buf = number(buf, vim.api.nvim_get_current_buf())
   local state = buffers[buf]
@@ -498,7 +509,7 @@ function M.positions(buf)
         id = cell.id,
         begin = array_position(begin_pos),
         ["end"] = array_position(end_pos),
-        source = source_text(buf, begin_pos, end_pos),
+        source = cell.ui.argument or source_text(buf, begin_pos, end_pos),
       }
     end
   end

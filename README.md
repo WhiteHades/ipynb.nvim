@@ -36,7 +36,7 @@ Open `nvim example.ipynb`. Keys use Normal mode unless noted; `<localleader>` de
 | --- | --- |
 | `<localleader>n` or `:Ipynb` | Open notebook actions. |
 | `<localleader>r` or `Ctrl+Enter` | Run cell. |
-| `<localleader>r` in Visual mode | Run selection. |
+| `<localleader>r` in Visual mode | Run a characterwise or linewise selection. |
 | `Shift+Enter` | Run cell and move to the next code cell. |
 | `<localleader>R` | Run all cells. |
 | `<localleader>a` | Run cell and cells above. |
