@@ -29,7 +29,12 @@ impl Engine {
                 "execution_count":cell.count,"status":match cell.status {"hold"=>0,"running"=>1,"done"=>2,_=>3},
                 "success":cell.success,"chunks":chunks})
         }).collect();
-        let snapshot = json!({"version":1,"kernel":self.kernel_names.get(&kernel).unwrap_or(&kernel),
+        let name = self
+            .kernel_details
+            .get(&kernel)
+            .and_then(|info| info["kernel"].as_str())
+            .unwrap_or(&kernel);
+        let snapshot = json!({"version":1,"kernel":name,
             "content_checksum":checksum,"cells":cells});
         notebook::write_atomic(Self::path(params)?, &snapshot, None)?;
         Ok(())

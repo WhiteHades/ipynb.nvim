@@ -397,10 +397,7 @@ fn handle_external_message(
         .and_then(Value::as_str)
         .unwrap_or("iopub");
     session.observe(&message, channel, now);
-    if events.send(message).is_err() {
-        return false;
-    }
-    true
+    events.send(message).is_ok()
 }
 
 fn finish_external_readiness(

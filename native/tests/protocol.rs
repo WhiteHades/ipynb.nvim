@@ -172,9 +172,16 @@ fn execution_stdin_shared_detach_and_saved_state_roundtrip() {
         true
     );
     engine.call("deinit", json!({"buf":1}));
-    assert_eq!(engine.call("state", json!({}))["kernels"], json!([kernel]));
+    let shared = engine.call("state", json!({}));
+    assert_eq!(shared["kernels"], json!([kernel]));
+    assert_eq!(
+        shared["details"][kernel.as_str().unwrap()]["kernel"],
+        "python3"
+    );
     engine.call("deinit", json!({"buf":2}));
-    assert_eq!(engine.call("state", json!({}))["kernels"], json!([]));
+    let detached = engine.call("state", json!({}));
+    assert_eq!(detached["kernels"], json!([]));
+    assert_eq!(detached["details"], json!({}));
     let failure = engine.request("load", json!({"buf":1,"path":path,"lines":["changed"]}));
     assert!(
         failure.get("error").is_some() || failure.get("comparison").is_some(),

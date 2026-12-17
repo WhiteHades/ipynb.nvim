@@ -98,10 +98,7 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
         engine.attached.insert(1, vec!["test".into()]);
         engine.attached.insert(2, vec!["test".into()]);
         engine.languages.insert("test".into(), "r".into());
-        engine
-            .kernel_names
-            .insert("test".into(), "original-spec".into());
-        let details = json!({"python":"/project/bin/R", "cwd":"/project", "reason":"manual"});
+        let details = json!({"kernel":"original-spec", "python":"/project/bin/R", "cwd":"/project", "reason":"manual"});
         engine.kernel_details.insert("test".into(), details.clone());
         let mut running = cell("test", "print(1)");
         running.status = "running";
@@ -130,7 +127,6 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
         assert_eq!(engine.attached[&1], ["test"]);
         assert_eq!(engine.attached[&2], ["test"]);
         assert_eq!(engine.languages["test"], "r");
-        assert_eq!(engine.kernel_names["test"], "original-spec");
         assert_eq!(engine.state()["details"]["test"], details);
         for (cell, outputs) in engine.cells.iter().zip(original_outputs) {
             assert_eq!(cell.outputs, outputs);
@@ -183,6 +179,7 @@ fn runtime_outputs_survive_errors_and_stream_views_stay_current() {
             .unwrap();
         let replacement = replacement.as_str().unwrap();
         assert_eq!(engine.state()["details"][replacement]["kernel"], "project");
+        assert!(engine.state()["details"].get("test").is_none());
         assert_eq!(engine.attached[&1], [replacement]);
         assert_eq!(engine.attached[&2], [replacement]);
         assert_eq!(engine.attached[&3], ["unrelated"]);
