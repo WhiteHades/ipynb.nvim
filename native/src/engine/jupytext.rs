@@ -182,7 +182,29 @@ impl Engine {
             let source = PathBuf::from(source);
             observed.insert(source.clone(), FileState::read(&source)?);
         }
-        let current = self.current_notebook(params)?;
+        let mut disk_only = false;
+        let current = if action == "sync" && params["disk_only"] == true {
+            if !params["source"]
+                .as_str()
+                .is_some_and(|source| source != "buffer")
+            {
+                bail!("Choose a file on disk to replace the editor buffer");
+            }
+            self.read_compatible_notebook(&path)?
+        } else {
+            match self.current_notebook(params) {
+                Ok(notebook) => notebook,
+                Err(error)
+                    if action == "info"
+                        && params["sync_sources"] == true
+                        && !error.is::<super::SourceComparison>() =>
+                {
+                    disk_only = true;
+                    self.read_compatible_notebook(&path).context(error)?
+                }
+                Err(error) => return Err(error),
+            }
+        };
         if matches!(action, "info" | "pipe" | "check") {
             before.check(&path)?;
         }
@@ -192,6 +214,7 @@ impl Engine {
                 .converter
                 .call(&json!({"op":"jupytext_info", "path":path, "notebook":current}))?;
             info["changed"] = json!(changed);
+            info["disk_only"] = json!(disk_only);
             return Ok(info);
         }
         let explicit_source = action == "sync" && params["source"].as_str().is_some();
