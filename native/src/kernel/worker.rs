@@ -19,7 +19,7 @@ use super::wire::ZmqTransport;
 
 pub(super) enum CommandMessage {
     Execute { msg_id: String, code: String },
-    Input(String),
+    Input(Option<String>, String),
     Interrupt,
     Restart,
     Shutdown,
@@ -307,13 +307,16 @@ fn handle_zmq_command(
             }
             false
         }
-        CommandMessage::Input(value) => {
-            if let Err(error) = worker.input(&session.session_id, &session.input_parent, &value) {
+        CommandMessage::Input(request, value) => {
+            if let Some(parent) = session.take_input(request.as_deref())
+                && let Err(error) = worker.input(&session.session_id, &parent, &value)
+            {
                 emit_error(events, "stdin", error);
             }
             false
         }
         CommandMessage::Interrupt => {
+            session.input_parent = None;
             if let Err(error) = worker.interrupt(&session.session_id) {
                 emit_error(events, "control", error);
             }

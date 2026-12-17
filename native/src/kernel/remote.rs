@@ -336,13 +336,16 @@ fn handle_external_command(
             }
             false
         }
-        CommandMessage::Input(value) => {
-            if let Err(error) = worker.input(&session.session_id, &session.input_parent, &value) {
+        CommandMessage::Input(request, value) => {
+            if let Some(parent) = session.take_input(request.as_deref())
+                && let Err(error) = worker.input(&session.session_id, &parent, &value)
+            {
                 emit_error(events, "websocket", error);
             }
             false
         }
         CommandMessage::Interrupt => {
+            session.input_parent = None;
             if let Err(error) = worker.interrupt() {
                 emit_error(events, "http", error);
             }

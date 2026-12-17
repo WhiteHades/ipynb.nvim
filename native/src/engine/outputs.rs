@@ -45,7 +45,7 @@ impl Engine {
             return;
         }
         if kind == "input_request" {
-            self.events.push(json!({"event":"input", "kernel":kernel, "prompt":content["prompt"], "password":content["password"]}));
+            self.events.push(json!({"event":"input", "kernel":kernel, "request":message["header"]["msg_id"], "prompt":content["prompt"], "password":content["password"]}));
             return;
         }
         if kind == "transport_error" || kind == "kernel_stopped" {

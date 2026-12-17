@@ -115,7 +115,7 @@ local function receive(message)
       if job then
         serial = serial + 1
         vim.fn.chansend(job, vim.json.encode({ id = serial, method = "stdin",
-          params = { kernel = message.kernel, value = value or "" } }) .. "\n")
+          params = { kernel = message.kernel, request = message.request, value = value or "" } }) .. "\n")
       end
     end
     if message.password then
